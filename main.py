@@ -15,9 +15,9 @@ Texture.default_filtering = 'nearest'
 
 # --- 2. ENVIRONMENT SETTINGS ---
 scene.fog_color = color.rgb(0, 0, 0)
-scene.fog_density = 0.08 # Thicker and closer black void
+scene.fog_density = 0.05 
 
-# --- 3. ANIMATED SPRITE CLASS ---
+# --- 3. ANIMATED SPRITE (PASSIVE) ---
 class AnimatedEnvSprite(Entity):
     def __init__(self, folder_path, ping_pong=False, fps=12, **kwargs):
         super().__init__(**kwargs)
@@ -46,21 +46,20 @@ class AnimatedEnvSprite(Entity):
     def load_frames(self):
         if not os.path.exists(self.folder_path):
             return
-
         files = [f for f in os.listdir(self.folder_path) if f.endswith('.png') and not f.startswith('.')]
         def extract_num(n):
             s = ''.join(filter(str.isdigit, n))
             return int(s) if s else 0
         files.sort(key=extract_num)
-        
         for f in files:
             t = load_texture(os.path.join(self.folder_path, f))
             if t: self.frames.append(t)
 
-    def update(self):
+    # REMOVED UPDATE: Called manually by ChunkManager
+    def manual_update(self, dt):
         if not self.frames: return
         
-        self.frame_timer += time.dt
+        self.frame_timer += dt
         if self.frame_timer >= 1.0 / self.current_fps:
             self.frame_timer = 0
             
@@ -81,7 +80,82 @@ class AnimatedEnvSprite(Entity):
             self.frame_index = max(0, min(self.frame_index, len(self.frames)-1))
             self.texture = self.frames[self.frame_index]
 
-# --- 4. GROUND & TERRAIN CONFIG ---
+# --- 4. CHUNK SYSTEM ---
+class Chunk:
+    def __init__(self):
+        self.entities = []
+        self.active = False
+
+class ChunkManager(Entity):
+    def __init__(self, chunk_size=30, map_size=300):
+        super().__init__()
+        self.chunk_size = chunk_size
+        self.grid_size = int(map_size / chunk_size) + 2 # buffer
+        self.offset = map_size / 2
+        
+        # Grid dictionary: (x, z) -> Chunk
+        self.chunks = {}
+        self.active_chunks = []
+        self.last_player_chunk = (9999, 9999)
+
+    def add_entity(self, entity):
+        # Determine chunk coord
+        cx = int((entity.x + self.offset) / self.chunk_size)
+        cz = int((entity.z + self.offset) / self.chunk_size)
+        
+        if (cx, cz) not in self.chunks:
+            self.chunks[(cx, cz)] = Chunk()
+            
+        self.chunks[(cx, cz)].entities.append(entity)
+        entity.enabled = False # Start Disabled
+
+    def update(self):
+        if not player: return
+
+        # Calc player chunk
+        px = int((player.x + self.offset) / self.chunk_size)
+        pz = int((player.z + self.offset) / self.chunk_size)
+        
+        current_chunk_coord = (px, pz)
+        
+        # If changed chunk, update active list
+        if current_chunk_coord != self.last_player_chunk:
+            self.last_player_chunk = current_chunk_coord
+            
+            # Disable old
+            for chunk in self.active_chunks:
+                chunk.active = False
+                for e in chunk.entities:
+                    e.enabled = False
+            
+            self.active_chunks = []
+            
+            # Enable new (3x3 grid around player)
+            # Increased render distance slightly? 3x3 is 90x90 area.
+            # Player can see maybe 40-50 units. 3x3 chunks covers ~90 units width (player in center -> 45 radius).
+            # Should be enough with fog=0.05 (20 unit visibility approx).
+            # Let's do 5x5 just to be safe from popping? No, 3x3 is usually okay if fog is dense.
+            # Let's act conservative: 5x5 Grid.
+            radius = 2 
+            for x in range(px - radius, px + radius + 1):
+                for z in range(pz - radius, pz + radius + 1):
+                    if (x, z) in self.chunks:
+                        chunk = self.chunks[(x, z)]
+                        chunk.active = True
+                        self.active_chunks.append(chunk)
+                        for e in chunk.entities:
+                            e.enabled = True
+        
+        # Animate active only
+        dt = time.dt
+        for chunk in self.active_chunks:
+            for e in chunk.entities:
+                e.manual_update(dt)
+
+chunk_manager = ChunkManager(chunk_size=30, map_size=300)
+
+
+# --- 5. GROUND & TERRAIN ---
 subdivisions = 100
 ground_scale = 300
 cell_size = ground_scale / subdivisions 
@@ -134,9 +208,7 @@ def get_mesh_height(x, z):
     ix = int(gx)
     iz = int(gz)
     
-    # Relaxed Bounds Check
     if ix < 0 or ix >= subdivisions or iz < 0 or iz >= subdivisions:
-        # Fallback to math height for out-of-bounds to prevent sudden 0-pits
         return get_math_height(x, z)
         
     rx = gx - ix
@@ -154,39 +226,11 @@ def get_mesh_height(x, z):
     return h
 
 
-# --- 5. SKYBOX & ECLIPSE ---
+# --- 6. SKYBOX (VOID) ---
 Sky(color=color.black)
 
-stars = Entity(model=Mesh(vertices=[], mode='point', thickness=1))
-star_verts = []
-for _ in range(800): 
-    x = random.uniform(-1, 1)
-    y = random.uniform(0.1, 1) 
-    z = random.uniform(-1, 1)
-    l = math.sqrt(x*x + y*y + z*z)
-    star_verts.append((x/l * 400, y/l * 400, z/l * 400)) 
 
-stars.model.vertices = star_verts
-stars.model.generate()
-stars.color = color.gray
-stars.unlit = True
-
-eclipse = Entity(
-    position=(0, 100, 250),
-    scale=50,
-    billboard=True
-)
-ring = Entity(parent=eclipse, model='quad', texture='circle_outlined', color=color.white, scale=1.2)
-core = Entity(parent=eclipse, model='circle', color=color.black, scale=1.05, z=-0.1)
-
-class EclipseAnim(Entity):
-    def update(self):
-        ring.scale = 1.2 + math.sin(time.time() * 2) * 0.05
-        stars.rotation_y += time.dt * 0.2
-EclipseAnim()
-
-
-# --- 6. FOREST GENERATION ---
+# --- 7. FOREST GENERATION ---
 
 tree_folders = [
     'assets/dead_tree_1', 'assets/dead_tree_2', 
@@ -206,7 +250,6 @@ def create_forest():
         if distance((0,0,0), (rx, 0, rz)) < 15: continue 
 
         y_pos = get_mesh_height(rx, rz)
-        
         t_folder = random.choice(tree_folders)
         scale_y = random.uniform(7, 14)
         
@@ -220,13 +263,14 @@ def create_forest():
         )
         tree.scale_x = scale_y * 0.8
         
+        # Add to Chunk Manager
+        chunk_manager.add_entity(tree)
+        
     # Grass
     for i in range(4000):
         rx = random.uniform(-145, 145)
         rz = random.uniform(-145, 145)
-        
         y_pos = get_mesh_height(rx, rz)
-        
         g_folder = random.choice(grass_folders)
         scale = random.uniform(2.0, 3.5)
         
@@ -234,16 +278,18 @@ def create_forest():
             folder_path=g_folder,
             ping_pong=False,
             fps=8,
-            position=(rx, y_pos + scale * 0.3, rz),
+            position=(rx, y_pos + scale * 0.3, rz), 
             scale=scale,
             color=color.rgb(40, 40, 40)
         )
+        
+        # Add to Chunk Manager
+        chunk_manager.add_entity(grass)
 
 create_forest()
 
 
-# --- 7. PLAYER & NPC ---
-# Set origin_y=-.5 so player.y is at the FEET
+# --- 8. PLAYER & NPC ---
 player = FirstPersonController(model='cube', color=color.clear, speed=8, origin_y=-0.5)
 player.cursor.visible = False
 player.gravity = 0.5 
@@ -263,25 +309,21 @@ cartographer = Entity(
 )
 Entity(parent=cartographer, model='quad', scale=(0.1, 0.05), position=(0.2, 0.3, -0.1), color=color.white, unlit=True)
 Entity(parent=cartographer, model='quad', scale=(0.1, 0.05), position=(-0.2, 0.3, -0.1), color=color.white, unlit=True)
+# Ensure cartographer is kept visible? Or added to chunk too? 
+# It's a single entity, safe to keep as is.
 
-# --- 8. PHYSICS SAFETY ---
+# --- 9. UPDATE LOOP ---
 def update():
-    # Because origin_y = -.5, player.y represents the feet position.
-    
-    # Fallback if falling below map
     if player.y < -50:
         player.position = (0, 20, 0)
         player.velocity = (0,0,0)
 
-    # Manual Floor Clamp
-    # Calculate exact terrain height at player pos
     terrain_y = get_mesh_height(player.x, player.z)
     
-    # If feet are below terrain, snap to terrain
-    # Add small buffer to prevent vibrating (only snap if significantly below or falling)
     if player.y < terrain_y:
         player.y = terrain_y
         player.air_time = 0
         player.grounded = True
 
-app.run()
+if __name__ == '__main__':
+    app.run()
