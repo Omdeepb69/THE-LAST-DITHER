@@ -17,7 +17,7 @@ Texture.default_filtering = 'nearest'
 scene.fog_color = color.rgb(0, 0, 0)
 scene.fog_density = 0.05 
 
-# --- 3. ANIMATED SPRITE (PASSIVE) ---
+# --- 3. ANIMATED SPRITE (PASSIVE - TREES/GRASS) ---
 class AnimatedEnvSprite(Entity):
     def __init__(self, folder_path, ping_pong=False, fps=12, **kwargs):
         super().__init__(**kwargs)
@@ -55,7 +55,6 @@ class AnimatedEnvSprite(Entity):
             t = load_texture(os.path.join(self.folder_path, f))
             if t: self.frames.append(t)
 
-    # REMOVED UPDATE: Called manually by ChunkManager
     def manual_update(self, dt):
         if not self.frames: return
         
@@ -80,7 +79,52 @@ class AnimatedEnvSprite(Entity):
             self.frame_index = max(0, min(self.frame_index, len(self.frames)-1))
             self.texture = self.frames[self.frame_index]
 
-# --- 4. CHUNK SYSTEM ---
+# --- 4. ANIMATED SKY SPRITE (ALWAYS ACTIVE) ---
+class SkySprite(Entity):
+    def __init__(self, folder_path, fps=12, **kwargs):
+        super().__init__(**kwargs)
+        self.frames = []
+        self.load_frames(folder_path)
+        
+        if self.frames:
+            self.texture = self.frames[0]
+        
+        self.fps = fps
+        self.frame_timer = random.uniform(0, 1)
+        self.frame_index = random.randint(0, len(self.frames)-1)
+        self.model = 'quad'
+        self.unlit = True 
+        self.billboard = True
+        self.double_sided = True 
+
+        try:
+             self.set_fog_off()
+        except:
+             pass 
+
+    def load_frames(self, folder):
+        if not os.path.exists(folder):
+            print(f"Sky asset missing: {folder}")
+            return
+        files = [f for f in os.listdir(folder) if f.endswith('.png')]
+        def extract_num(n):
+            s = ''.join(filter(str.isdigit, n))
+            return int(s) if s else 0
+        files.sort(key=extract_num)
+        
+        for f in files:
+            t = load_texture(os.path.join(folder, f))
+            if t: self.frames.append(t)
+
+    def update(self):
+        if not self.frames: return
+        self.frame_timer += time.dt
+        if self.frame_timer >= 1.0 / self.fps:
+            self.frame_timer = 0
+            self.frame_index = (self.frame_index + 1) % len(self.frames)
+            self.texture = self.frames[self.frame_index]
+
+# --- 5. CHUNK SYSTEM ---
 class Chunk:
     def __init__(self):
         self.entities = []
@@ -90,39 +134,31 @@ class ChunkManager(Entity):
     def __init__(self, chunk_size=30, map_size=300):
         super().__init__()
         self.chunk_size = chunk_size
-        self.grid_size = int(map_size / chunk_size) + 2 # buffer
+        self.grid_size = int(map_size / chunk_size) + 2 
         self.offset = map_size / 2
-        
-        # Grid dictionary: (x, z) -> Chunk
         self.chunks = {}
         self.active_chunks = []
         self.last_player_chunk = (9999, 9999)
 
     def add_entity(self, entity):
-        # Determine chunk coord
         cx = int((entity.x + self.offset) / self.chunk_size)
         cz = int((entity.z + self.offset) / self.chunk_size)
-        
         if (cx, cz) not in self.chunks:
             self.chunks[(cx, cz)] = Chunk()
-            
         self.chunks[(cx, cz)].entities.append(entity)
-        entity.enabled = False # Start Disabled
+        entity.enabled = False 
 
     def update(self):
         if not player: return
 
-        # Calc player chunk
         px = int((player.x + self.offset) / self.chunk_size)
         pz = int((player.z + self.offset) / self.chunk_size)
         
         current_chunk_coord = (px, pz)
         
-        # If changed chunk, update active list
         if current_chunk_coord != self.last_player_chunk:
             self.last_player_chunk = current_chunk_coord
             
-            # Disable old
             for chunk in self.active_chunks:
                 chunk.active = False
                 for e in chunk.entities:
@@ -130,12 +166,7 @@ class ChunkManager(Entity):
             
             self.active_chunks = []
             
-            # Enable new (3x3 grid around player)
-            # Increased render distance slightly? 3x3 is 90x90 area.
-            # Player can see maybe 40-50 units. 3x3 chunks covers ~90 units width (player in center -> 45 radius).
-            # Should be enough with fog=0.05 (20 unit visibility approx).
-            # Let's do 5x5 just to be safe from popping? No, 3x3 is usually okay if fog is dense.
-            # Let's act conservative: 5x5 Grid.
+            # 5x5 Grid
             radius = 2 
             for x in range(px - radius, px + radius + 1):
                 for z in range(pz - radius, pz + radius + 1):
@@ -146,7 +177,6 @@ class ChunkManager(Entity):
                         for e in chunk.entities:
                             e.enabled = True
         
-        # Animate active only
         dt = time.dt
         for chunk in self.active_chunks:
             for e in chunk.entities:
@@ -155,7 +185,7 @@ class ChunkManager(Entity):
 chunk_manager = ChunkManager(chunk_size=30, map_size=300)
 
 
-# --- 5. GROUND & TERRAIN ---
+# --- 6. GROUND & TERRAIN ---
 subdivisions = 100
 ground_scale = 300
 cell_size = ground_scale / subdivisions 
@@ -226,11 +256,62 @@ def get_mesh_height(x, z):
     return h
 
 
-# --- 6. SKYBOX (VOID) ---
+# --- 7. SKY GENERATION ---
 Sky(color=color.black)
 
+# Eclipse Position
+eclipse_pos = (0, 40, 50) 
+eclipse_entity = SkySprite(
+    folder_path='assets/eclipse',
+    fps=8,
+    position=eclipse_pos, 
+    scale=45.0, 
+    color=color.gray, 
+    z=50 
+)
+eclipse_entity.unlit = True
+eclipse_entity.set_fog_off()
 
-# --- 7. FOREST GENERATION ---
+# Stars - FULL SPHERE DISTRIBUTION with FORWARD BIAS
+star_folder = 'assets/star'
+if os.path.exists(star_folder):
+    for i in range(800): # Increased to 800 for density
+        theta = random.uniform(0, 2*math.pi)
+        
+        # Phi logic FIX:
+        # standard spherical: phi from 0 (Up) to Pi (Down)
+        # Ursina Z is Forward, Y is Up.
+        # x = r sin(phi) cos(theta)
+        # z = r sin(phi) sin(theta)
+        # y = r cos(phi)
+        
+        # Let's use simple random vector on sphere surface then scale
+        vec = Vec3(random.uniform(-1,1), random.uniform(0,1), random.uniform(-1,1)).normalized()
+        
+        # Bias slightly towards forward?
+        # Actually, full dome is fine if dense enough.
+        # But to guarantee stars BEHIND eclipse (Z+)
+        if random.random() < 0.3: # 30% forced forward
+             vec.z = abs(vec.z) + 0.2
+             vec = vec.normalized()
+        
+        r = random.uniform(80, 140)
+        
+        # Position
+        pos = vec * r
+        # Adjust Y to be horizon+ using absolute
+        pos.y = abs(pos.y) + 20
+        
+        SkySprite(
+            folder_path=star_folder,
+            fps=random.randint(6, 12),
+            position=pos,
+            scale=random.uniform(6.0, 10.0), # BIGGER (was 4.0-8.0)
+            color=color.gray # DARKENED as requested
+        )
+
+
+# --- 8. FOREST GENERATION ---
 
 tree_folders = [
     'assets/dead_tree_1', 'assets/dead_tree_2', 
@@ -243,53 +324,38 @@ grass_folders = [
 def create_forest():
     print("Generating Forest...")
     
-    # Trees
     for i in range(750):
         rx = random.uniform(-140, 140)
         rz = random.uniform(-140, 140)
         if distance((0,0,0), (rx, 0, rz)) < 15: continue 
-
         y_pos = get_mesh_height(rx, rz)
         t_folder = random.choice(tree_folders)
         scale_y = random.uniform(7, 14)
-        
         tree = AnimatedEnvSprite(
-            folder_path=t_folder,
-            ping_pong=True,
-            fps=12,
+            folder_path=t_folder, ping_pong=True, fps=12,
             position=(rx, y_pos + scale_y * 0.2, rz), 
-            scale=scale_y,
-            color=color.rgb(70, 70, 70) 
+            scale=scale_y, color=color.rgb(70, 70, 70) 
         )
         tree.scale_x = scale_y * 0.8
-        
-        # Add to Chunk Manager
         chunk_manager.add_entity(tree)
         
-    # Grass
     for i in range(4000):
         rx = random.uniform(-145, 145)
         rz = random.uniform(-145, 145)
         y_pos = get_mesh_height(rx, rz)
         g_folder = random.choice(grass_folders)
         scale = random.uniform(2.0, 3.5)
-        
         grass = AnimatedEnvSprite(
-            folder_path=g_folder,
-            ping_pong=False,
-            fps=8,
+            folder_path=g_folder, ping_pong=False, fps=8,
             position=(rx, y_pos + scale * 0.3, rz), 
-            scale=scale,
-            color=color.rgb(40, 40, 40)
+            scale=scale, color=color.rgb(40, 40, 40)
         )
-        
-        # Add to Chunk Manager
         chunk_manager.add_entity(grass)
 
 create_forest()
 
 
-# --- 8. PLAYER & NPC ---
+# --- 9. PLAYER & NPC ---
 player = FirstPersonController(model='cube', color=color.clear, speed=8, origin_y=-0.5)
 player.cursor.visible = False
 player.gravity = 0.5 
@@ -309,10 +375,8 @@ cartographer = Entity(
 )
 Entity(parent=cartographer, model='quad', scale=(0.1, 0.05), position=(0.2, 0.3, -0.1), color=color.white, unlit=True)
 Entity(parent=cartographer, model='quad', scale=(0.1, 0.05), position=(-0.2, 0.3, -0.1), color=color.white, unlit=True)
-# Ensure cartographer is kept visible? Or added to chunk too? 
-# It's a single entity, safe to keep as is.
 
-# --- 9. UPDATE LOOP ---
+# --- 10. UPDATE LOOP ---
 def update():
     if player.y < -50:
         player.position = (0, 20, 0)
