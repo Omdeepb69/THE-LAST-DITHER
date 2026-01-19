@@ -124,7 +124,90 @@ class SkySprite(Entity):
             self.frame_index = (self.frame_index + 1) % len(self.frames)
             self.texture = self.frames[self.frame_index]
 
-# --- 5. CHUNK SYSTEM ---
+# --- 5. ONIBI (ROAMING FIRE SPIRIT) ---
+class Onibi(Entity):
+    def __init__(self, fps=14, **kwargs): # Faster Animation
+        super().__init__(**kwargs)
+        self.folder_path = 'assets/onibi'
+        self.frames = []
+        self.load_frames()
+        
+        if self.frames:
+            self.texture = self.frames[0]
+        else:
+            self.model = 'cube'
+            self.color = color.orange
+
+        self.model = 'quad'
+        self.scale = 3.5 
+        self.billboard = True
+        self.unlit = True 
+        self.fps = fps
+        self.frame_timer = random.uniform(0,1)
+        self.frame_index = random.randint(0, max(0, len(self.frames)-1))
+        
+        # Movement
+        self.speed = random.uniform(1.5, 3.0)
+        self.spawn_pos = self.position
+        self.roam_radius = 40
+        self.target_pos = self.pick_target()
+        
+        # Bobbing
+        self.y_offset = 0
+        self.bob_speed = random.uniform(2, 4)
+        
+        # Glow
+        # PointLight(parent=self, color=color.rgb(255, 150, 50), range=10) # Too expensive for many?
+
+    def load_frames(self):
+        if not os.path.exists(self.folder_path):
+            return
+        # Special check for onibi names
+        files = [f for f in os.listdir(self.folder_path) if f.endswith('.png')]
+        def extract_num(n):
+            s = ''.join(filter(str.isdigit, n))
+            return int(s) if s else 0
+        files.sort(key=extract_num)
+        
+        for f in files:
+            t = load_texture(os.path.join(self.folder_path, f))
+            if t: self.frames.append(t)
+
+    def pick_target(self):
+        # Pick point within roaming radius of spawn
+        angle = random.uniform(0, 2*math.pi)
+        dist = random.uniform(10, self.roam_radius)
+        x = self.spawn_pos.x + math.cos(angle) * dist
+        z = self.spawn_pos.z + math.sin(angle) * dist
+        
+        # Get ground height
+        y = get_mesh_height(x, z) + random.uniform(3, 8) # Float high 3-8 units
+        return Vec3(x, y, z)
+
+    def update(self):
+        dt = time.dt
+        
+        # 1. Animation
+        if self.frames:
+            self.frame_timer += dt
+            if self.frame_timer >= 1.0 / self.fps:
+                self.frame_timer = 0
+                self.frame_index = (self.frame_index + 1) % len(self.frames)
+                self.texture = self.frames[self.frame_index]
+        
+        # 2. Movement
+        dist = distance(self.position, self.target_pos)
+        if dist < 1:
+            self.target_pos = self.pick_target()
+        else:
+            # Move towards target
+            dir = (self.target_pos - self.position).normalized()
+            self.position += dir * self.speed * dt
+            
+        # Bobbing
+        self.y += math.sin(time.time() * self.bob_speed + id(self)) * 0.02
+
+# --- 6. CHUNK SYSTEM ---
 class Chunk:
     def __init__(self):
         self.entities = []
@@ -185,7 +268,7 @@ class ChunkManager(Entity):
 chunk_manager = ChunkManager(chunk_size=30, map_size=300)
 
 
-# --- 6. GROUND & TERRAIN ---
+# --- 7. GROUND & TERRAIN ---
 subdivisions = 100
 ground_scale = 300
 cell_size = ground_scale / subdivisions 
@@ -256,10 +339,10 @@ def get_mesh_height(x, z):
     return h
 
 
-# --- 7. SKY GENERATION ---
+# --- 8. SKY GENERATION ---
 Sky(color=color.black)
 
-# Eclipse Position
+# Eclipse
 eclipse_pos = (0, 40, 50) 
 eclipse_entity = SkySprite(
     folder_path='assets/eclipse',
@@ -272,46 +355,32 @@ eclipse_entity = SkySprite(
 eclipse_entity.unlit = True
 eclipse_entity.set_fog_off()
 
-# Stars - FULL SPHERE DISTRIBUTION with FORWARD BIAS
+# Stars - Bigger and Gray
 star_folder = 'assets/star'
 if os.path.exists(star_folder):
-    for i in range(800): # Increased to 800 for density
+    for i in range(800): 
         theta = random.uniform(0, 2*math.pi)
         
-        # Phi logic FIX:
-        # standard spherical: phi from 0 (Up) to Pi (Down)
-        # Ursina Z is Forward, Y is Up.
-        # x = r sin(phi) cos(theta)
-        # z = r sin(phi) sin(theta)
-        # y = r cos(phi)
-        
-        # Let's use simple random vector on sphere surface then scale
         vec = Vec3(random.uniform(-1,1), random.uniform(0,1), random.uniform(-1,1)).normalized()
         
-        # Bias slightly towards forward?
-        # Actually, full dome is fine if dense enough.
-        # But to guarantee stars BEHIND eclipse (Z+)
-        if random.random() < 0.3: # 30% forced forward
+        if random.random() < 0.3: 
              vec.z = abs(vec.z) + 0.2
              vec = vec.normalized()
         
         r = random.uniform(80, 140)
-        
-        # Position
         pos = vec * r
-        # Adjust Y to be horizon+ using absolute
         pos.y = abs(pos.y) + 20
         
         SkySprite(
             folder_path=star_folder,
             fps=random.randint(6, 12),
             position=pos,
-            scale=random.uniform(6.0, 10.0), # BIGGER (was 4.0-8.0)
-            color=color.gray # DARKENED as requested
+            scale=random.uniform(6.0, 10.0), 
+            color=color.gray 
         )
 
 
-# --- 8. FOREST GENERATION ---
+# --- 9. FOREST GENERATION ---
 
 tree_folders = [
     'assets/dead_tree_1', 'assets/dead_tree_2', 
@@ -354,8 +423,30 @@ def create_forest():
 
 create_forest()
 
+# --- 10. SPAWN ONIBI ---
+def spawn_onibis():
+    for i in range(8): # 8 Groups
+        # Random distant center
+        angle = random.uniform(0, 2*math.pi)
+        dist = random.uniform(60, 120) # Distant
+        cx = math.cos(angle) * dist
+        cz = math.sin(angle) * dist
+        
+        cy = get_mesh_height(cx, cz)
+        
+        # Spawn group of 3-4
+        count = random.randint(3, 4)
+        for j in range(count):
+            ox = cx + random.uniform(-5, 5)
+            oz = cz + random.uniform(-5, 5)
+            oy = get_mesh_height(ox, oz) + random.uniform(3, 6)
+            
+            Onibi(position=(ox, oy, oz))
 
-# --- 9. PLAYER & NPC ---
+spawn_onibis()
+
+
+# --- 11. PLAYER & NPC ---
 player = FirstPersonController(model='cube', color=color.clear, speed=8, origin_y=-0.5)
 player.cursor.visible = False
 player.gravity = 0.5 
@@ -376,7 +467,7 @@ cartographer = Entity(
 Entity(parent=cartographer, model='quad', scale=(0.1, 0.05), position=(0.2, 0.3, -0.1), color=color.white, unlit=True)
 Entity(parent=cartographer, model='quad', scale=(0.1, 0.05), position=(-0.2, 0.3, -0.1), color=color.white, unlit=True)
 
-# --- 10. UPDATE LOOP ---
+# --- 12. UPDATE LOOP ---
 def update():
     if player.y < -50:
         player.position = (0, 20, 0)
