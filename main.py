@@ -415,6 +415,90 @@ class Doomstring(Entity):
         else:
             self.bob_timer = lerp(self.bob_timer, 0, dt * 5)
 
+class TeleHand(Entity):
+    def __init__(self, **kwargs):
+        super().__init__(
+            parent=camera,
+            model='quad',
+            scale=1.1,
+            position=(-0.4, -0.9, 1.1),
+            rotation=(20, -10, 0),
+            origin=(0, -0.5),
+            unlit=True,
+            **kwargs
+        )
+        self.folder_path = 'assets/left_hand/bow_hold'
+        self.frames = []
+        self.load_frames()
+        
+        self.fps = 10
+        self.frame_timer = 0
+        self.frame_index = 0
+        
+        # Sway settings
+        self.sway_amount = 0.02
+        self.sway_speed = 4
+        self.base_pos = self.position
+        
+        self.bob_timer = 0
+        self.bob_amount = 0.05
+        self.bob_speed = 10
+
+    def load_frames(self):
+        if not os.path.exists(self.folder_path):
+            return
+        files = sorted([f for f in os.listdir(self.folder_path) if f.endswith('.png')],
+                      key=lambda x: int(''.join(filter(str.isdigit, x)) or 0))
+        for f in files:
+            t = load_texture(os.path.join(self.folder_path, f))
+            if t: self.frames.append(t)
+        if self.frames:
+            self.texture = self.frames[0]
+
+    def update(self):
+        dt = time.dt
+        
+        # 1. Animation
+        if self.frames:
+            self.frame_timer += dt
+            if self.frame_timer >= 1.0 / self.fps:
+                self.frame_timer = 0
+                self.frame_index = (self.frame_index + 1) % len(self.frames)
+                self.texture = self.frames[self.frame_index]
+        
+        # 2. Sway (Fluid Movement)
+        target_x_sway = -mouse.velocity[0] * self.sway_amount * 5
+        target_y_sway = -mouse.velocity[1] * self.sway_amount * 5
+        
+        # 3. Bobbing & Floating Effect
+        is_moving = any([held_keys['w'], held_keys['a'], held_keys['s'], held_keys['d']])
+        
+        # Idle Floating (Breathing effect)
+        float_x = math.sin(time.time() * 1.5) * 0.02
+        float_y = math.cos(time.time() * 2.5) * 0.02
+        
+        # 4. Jump/Falling Sway
+        jump_offset = clamp(player.air_time * 5, 0, 0.4)
+        
+        target_y = self.base_pos.y + target_y_sway - jump_offset + float_y
+        target_x = self.base_pos.x + target_x_sway + float_x
+        
+        self.x = lerp(self.x, target_x, dt * self.sway_speed)
+        self.y = lerp(self.y, target_y, dt * self.sway_speed)
+
+        # Rotation sway
+        target_rotation_z = mouse.velocity[0] * 20 - 10
+        target_rotation_x = 20 - mouse.velocity[1] * 10
+        self.rotation_z = lerp(self.rotation_z, target_rotation_z, dt * self.sway_speed)
+        self.rotation_x = lerp(self.rotation_x, target_rotation_x, dt * self.sway_speed)
+
+        if is_moving and player.grounded:
+            self.bob_timer += dt * self.bob_speed
+            self.x += math.cos(self.bob_timer) * self.bob_amount * 0.2
+            self.y += math.sin(self.bob_timer * 2) * self.bob_amount * 0.4
+        else:
+            self.bob_timer = lerp(self.bob_timer, 0, dt * 5)
+
 # --- 8. CHUNK SYSTEM ---
 class Chunk:
     def __init__(self):
@@ -677,6 +761,7 @@ AmbientLight(color=color.rgb(5, 5, 5))
 lantern = PointLight(parent=player, position=(0, 2, 0), range=30, color=color.rgb(255, 230, 200))
 
 doomstring = Doomstring()
+hand = TeleHand()
 
 cartographer = Entity(
     model='quad',
