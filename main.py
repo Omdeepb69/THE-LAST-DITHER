@@ -207,7 +207,120 @@ class Onibi(Entity):
         # Bobbing
         self.y += math.sin(time.time() * self.bob_speed + id(self)) * 0.02
 
-# --- 6. CHUNK SYSTEM ---
+# --- 6. GLOOMER (STEALTHY PREDATOR) ---
+class Gloomer(Entity):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.state_list = ['sleep', 'transform', 'attack']
+        self.state = 'sleep'
+        self.is_alive = True
+        
+        self.anim_frames = {
+            'sleep': self.load_animation('assets/gloomer/sleep'),
+            'transform': self.load_animation('assets/gloomer/transform'),
+            'attack': self.load_animation('assets/gloomer/attack')
+        }
+        
+        self.model = 'quad'
+        self.scale = 6
+        self.billboard = True
+        self.collider = 'box'
+        self.color = color.rgb(60, 60, 60)
+        
+        self.frame_index = 0
+        self.frame_timer = 0
+        self.fps = 10
+        self.texture = self.anim_frames[self.state][0] if self.anim_frames[self.state] else None
+        
+        self.speed = 4.0 # Half of player speed (8)
+        self.trigger_dist = 12
+
+    def load_animation(self, folder):
+        frames = []
+        if not os.path.exists(folder):
+            return frames
+        files = sorted([f for f in os.listdir(folder) if f.endswith('.png')], 
+                      key=lambda x: int(''.join(filter(str.isdigit, x)) or 0))
+        for f in files:
+            t = load_texture(os.path.join(folder, f))
+            if t: frames.append(t)
+        return frames
+
+    def change_state(self, new_state):
+        if new_state == self.state: return
+        self.state = new_state
+        self.frame_index = 0
+        self.frame_timer = 0
+        if self.anim_frames[self.state]:
+            self.texture = self.anim_frames[self.state][0]
+
+    def trigger_jumpscare(self):
+        # Disable player
+        player.enabled = False
+        player.cursor.visible = True
+        
+        # Create Jumpscare UI
+        overlay = Entity(
+            parent=camera.ui,
+            model='quad',
+            texture='assets/gloomer/gloomer_attack.png',
+            scale=(camera.aspect_ratio, 1),
+            color=color.white,
+            z=-1
+        )
+        
+        def cleanup():
+            destroy(overlay)
+            player.enabled = True
+            player.cursor.visible = False
+            
+        invoke(cleanup, delay=2)
+
+    def manual_update(self, dt):
+        if not self.is_alive or not self.enabled: return
+        if not self.anim_frames[self.state]: return
+        
+        # Handle Animation
+        frames = self.anim_frames[self.state]
+        self.frame_timer += dt
+        if self.frame_timer >= 1.0 / self.fps:
+            self.frame_timer = 0
+            
+            if self.state == 'transform':
+                if self.frame_index < len(frames) - 1:
+                    self.frame_index += 1
+                else:
+                    self.change_state('attack')
+            else:
+                self.frame_index = (self.frame_index + 1) % len(frames)
+            
+            self.texture = frames[self.frame_index]
+
+        # Logic
+        dist = distance(self.position, player.position)
+        
+        if self.state == 'sleep':
+            if dist < self.trigger_dist:
+                self.change_state('transform')
+        
+        elif self.state == 'attack':
+            # Follow player
+            move_dir = (player.position - self.position)
+            move_dir.y = 0 # Stay on ground
+            if move_dir.length() > 1:
+                self.position += move_dir.normalized() * self.speed * dt
+            
+            # Catch Logic
+            if dist < 2.5:
+                self.is_alive = False
+                self.trigger_jumpscare()
+                destroy(self)
+                return
+
+        # Always keep on ground - SINK DOWN to look like crawling
+        self.y = get_mesh_height(self.x, self.z) + self.scale_y * 0.15
+
+# --- 7. CHUNK SYSTEM ---
 class Chunk:
     def __init__(self):
         self.entities = []
@@ -245,7 +358,9 @@ class ChunkManager(Entity):
             for chunk in self.active_chunks:
                 chunk.active = False
                 for e in chunk.entities:
-                    e.enabled = False
+                    if not getattr(e, 'is_alive', True): continue
+                    try: e.enabled = False
+                    except: pass
             
             self.active_chunks = []
             
@@ -258,11 +373,14 @@ class ChunkManager(Entity):
                         chunk.active = True
                         self.active_chunks.append(chunk)
                         for e in chunk.entities:
-                            e.enabled = True
+                            if not getattr(e, 'is_alive', True): continue
+                            try: e.enabled = True
+                            except: pass
         
         dt = time.dt
         for chunk in self.active_chunks:
             for e in chunk.entities:
+                if not getattr(e, 'is_alive', True): continue
                 e.manual_update(dt)
 
 chunk_manager = ChunkManager(chunk_size=30, map_size=300)
@@ -407,6 +525,14 @@ def create_forest():
         )
         tree.scale_x = scale_y * 0.8
         chunk_manager.add_entity(tree)
+        
+        # Rarely spawn Gloomer near tree
+        if random.random() < 0.05:
+            gx = rx + random.uniform(-3, 3)
+            gz = rz + random.uniform(-3, 3)
+            gy = get_mesh_height(gx, gz)
+            gloomer = Gloomer(position=(gx, gy, gz))
+            chunk_manager.add_entity(gloomer)
         
     for i in range(4000):
         rx = random.uniform(-145, 145)
