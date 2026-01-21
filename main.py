@@ -303,19 +303,25 @@ class Gloomer(Entity):
             if dist < self.trigger_dist:
                 self.change_state('transform')
         
-        elif self.state == 'attack':
-            # Follow player
-            move_dir = (player.position - self.position)
-            move_dir.y = 0 # Stay on ground
-            if move_dir.length() > 1:
-                self.position += move_dir.normalized() * self.speed * dt
-            
-            # Catch Logic
-            if dist < 2.5:
-                self.is_alive = False
-                self.trigger_jumpscare()
-                destroy(self)
+        elif self.state in ['transform', 'attack']:
+            # Reset logic: If player gets too far, go back to sleep
+            if dist > 25:
+                self.change_state('sleep')
                 return
+
+            if self.state == 'attack':
+                # Follow player
+                move_dir = (player.position - self.position)
+                move_dir.y = 0 # Stay on ground
+                if move_dir.length() > 1:
+                    self.position += move_dir.normalized() * self.speed * dt
+                
+                # Catch Logic
+                if dist < 2.5:
+                    self.is_alive = False
+                    self.trigger_jumpscare()
+                    destroy(self)
+                    return
 
         # Always keep on ground - SINK DOWN to look like crawling
         self.y = get_mesh_height(self.x, self.z) + self.scale_y * 0.15
