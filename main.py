@@ -351,13 +351,20 @@ class Doomstring(Entity):
             unlit=True,
             **kwargs
         )
-        self.folder_path = 'assets/doomstring/rest'
-        self.frames = []
-        self.load_frames()
+        self.rest_path = 'assets/doomstring/rest'
+        self.pull_path = 'assets/doomstring/pulled'
+        self.anim_frames = {
+            'rest': self.load_frames(self.rest_path),
+            'pulled': self.load_frames(self.pull_path)
+        }
         
+        self.state = 'rest'
         self.fps = 18
         self.frame_timer = 0
         self.frame_index = 0
+        
+        # Pulling/Looping logic
+        self.pull_transitioned = False # Did we finish frames 1-12?
         
         # Sway settings
         self.sway_amount = 0.02
@@ -368,28 +375,99 @@ class Doomstring(Entity):
         self.bob_timer = 0
         self.bob_amount = 0.05
         self.bob_speed = 10
+        
+        # FOV zoom
+        self.default_fov = 90
+        self.target_fov = 90
+        
+        # Crosshair
+        self.crosshair = Entity(
+            parent=camera.ui,
+            model='quad',
+            color=color.rgb(200, 200, 200),
+            scale=0.002, # very thin
+            enabled=False
+        )
+        # Dot in center
+        self.cross_dot = Entity(
+            parent=self.crosshair,
+            model='quad',
+            color=color.rgb(255, 100, 100),
+            scale=2.0
+        )
+        # 4 sharp lines
+        for i in range(4):
+            Entity(
+                parent=self.crosshair,
+                model='quad',
+                color=color.rgb(150, 150, 150),
+                scale=(10, 1),
+                position=(math.cos(i*math.pi/2)*1.5, math.sin(i*math.pi/2)*1.5, 0),
+                rotation_z=i*90
+            )
 
-    def load_frames(self):
-        if not os.path.exists(self.folder_path):
-            return
-        files = sorted([f for f in os.listdir(self.folder_path) if f.endswith('.png')],
+    def load_frames(self, folder):
+        frames = []
+        if not os.path.exists(folder):
+            return frames
+        files = sorted([f for f in os.listdir(folder) if f.endswith('.png')],
                       key=lambda x: int(''.join(filter(str.isdigit, x)) or 0))
         for f in files:
-            t = load_texture(os.path.join(self.folder_path, f))
-            if t: self.frames.append(t)
-        if self.frames:
-            self.texture = self.frames[0]
+            t = load_texture(os.path.join(folder, f))
+            if t: frames.append(t)
+        return frames
 
     def update(self):
         dt = time.dt
         
+        # 0. Input & State Handling
+        pull_input = held_keys['right mouse'] or held_keys['left shift'] or held_keys['right shift']
+        
+        if pull_input:
+            if self.state == 'rest':
+                self.state = 'pulled'
+                self.frame_index = 0
+                self.frame_timer = 0
+                self.pull_transitioned = False
+            self.target_fov = 75 # Zoom in
+            self.crosshair.enabled = True
+            player.speed = 4 # Slow down movement
+        else:
+            if self.state == 'pulled':
+                self.state = 'rest'
+                self.frame_index = 0
+                self.frame_timer = 0
+                player.speed = 8 # Restore movement speed
+            self.target_fov = 90 # Reset zoom
+            self.crosshair.enabled = False
+            
+        # 0.1 Camera FOV Smooth Lerp
+        camera.fov = lerp(camera.fov, self.target_fov, dt * 5)
+
         # 1. Animation
-        if self.frames:
+        frames = self.anim_frames[self.state]
+        if frames:
             self.frame_timer += dt
             if self.frame_timer >= 1.0 / self.fps:
                 self.frame_timer = 0
-                self.frame_index = (self.frame_index + 1) % len(self.frames)
-                self.texture = self.frames[self.frame_index]
+                
+                if self.state == 'pulled':
+                    if not self.pull_transitioned:
+                        # Sequence 1 -> 12
+                        self.frame_index += 1
+                        if self.frame_index >= len(frames):
+                            self.frame_index = 6 # Set to loop start
+                            self.pull_transitioned = True
+                    else:
+                        # Loop 6 -> 12
+                        self.frame_index += 1
+                        if self.frame_index >= len(frames):
+                            self.frame_index = 6
+                else:
+                    # Normal rest animation
+                    self.frame_index = (self.frame_index + 1) % len(frames)
+                    
+                self.texture = frames[self.frame_index]
         
         # 2. Sway (Fluid Movement)
         # Mouse rotation sway
@@ -403,12 +481,19 @@ class Doomstring(Entity):
         t = clamp(dt * self.sway_speed, 0, 1)
         if math.isnan(t): t = 0
         
+        if self.state == 'pulled':
+            target_y += 0.35 # Adjusted lift for better visibility balance
+            
         self.x = lerp(self.x, self.base_pos.x + target_x, t)
         self.y = lerp(self.y, self.base_pos.y + target_y, t)
 
-        # Added: Rotation sway
+        # Added: Rotation sway + State-based tilt
         target_rotation_z = mx * 20
         target_rotation_x = 30 - my * 10
+        
+        if self.state == 'pulled':
+            target_rotation_x = 60 # Lean forward (Pointing)
+            
         self.rotation_z = lerp(self.rotation_z, target_rotation_z, t)
         self.rotation_x = lerp(self.rotation_x, target_rotation_x, t)
 
@@ -493,6 +578,14 @@ class TeleHand(Entity):
         target_x_sway = -mx * self.sway_amount * 5
         target_y_sway = -my * self.sway_amount * 5
         
+        # 2.5 State-based Retraction
+        target_z = 1.1
+        pull_input = held_keys['right mouse'] or held_keys['left shift'] or held_keys['right shift']
+        if pull_input:
+            target_z = 0.4 # Pull hand much closer to camera (retraction)
+            
+        self.z = lerp(self.z, target_z, dt * 5)
+
         # 3. Bobbing & Floating Effect
         is_moving = any([held_keys['w'], held_keys['a'], held_keys['s'], held_keys['d']])
         
