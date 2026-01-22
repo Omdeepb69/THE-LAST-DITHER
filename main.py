@@ -5,9 +5,13 @@ import math
 import os
 
 # --- 1. SETUP ---
-app = Ursina()
+app = Ursina(
+    title="The Last Dither",
+    borderless=False,
+    fullscreen=False,
+    size=(1536, 864)
+)
 
-window.title = "The Last Dither - Forest"
 window.color = color.black
 window.exit_button.visible = False
 window.fps_counter.enabled = True
@@ -25,6 +29,7 @@ class AnimatedEnvSprite(Entity):
         self.ping_pong = ping_pong
         self.base_fps = fps
         self.current_fps = fps 
+        self.is_alive = True
         
         self.frames = []
         self.load_frames()
@@ -55,13 +60,19 @@ class AnimatedEnvSprite(Entity):
             t = load_texture(os.path.join(self.folder_path, f))
             if t: self.frames.append(t)
 
-    def manual_update(self, dt):
+    def manual_update(self, dt, player_pos):
         if not self.frames: return
         
+        # 160 is the new rendering radius (5x increase)
+        dist_sq = (self.x - player_pos.x)**2 + (self.z - player_pos.z)**2
+        if dist_sq > 25600: # 160^2
+            return
+
         self.frame_timer += dt
         if self.frame_timer >= 1.0 / self.current_fps:
             self.frame_timer = 0
             
+            old_index = self.frame_index
             if self.ping_pong:
                 if self.forward_anim:
                     self.frame_index += 1
@@ -77,7 +88,8 @@ class AnimatedEnvSprite(Entity):
                 self.frame_index = (self.frame_index + 1) % len(self.frames)
                 
             self.frame_index = max(0, min(self.frame_index, len(self.frames)-1))
-            self.texture = self.frames[self.frame_index]
+            if self.frame_index != old_index:
+                self.texture = self.frames[self.frame_index]
 
 # --- 4. ANIMATED SKY SPRITE (ALWAYS ACTIVE) ---
 class SkySprite(Entity):
@@ -126,7 +138,7 @@ class SkySprite(Entity):
 
 # --- 5. ONIBI (ROAMING FIRE SPIRIT) ---
 class Onibi(Entity):
-    def __init__(self, fps=14, **kwargs): # Faster Animation
+    def __init__(self, fps=18, **kwargs): # Faster Animation
         super().__init__(**kwargs)
         self.folder_path = 'assets/onibi'
         self.frames = []
@@ -151,6 +163,7 @@ class Onibi(Entity):
         self.spawn_pos = self.position
         self.roam_radius = 40
         self.target_pos = self.pick_target()
+        self.is_alive = True
         
         # Bobbing
         self.y_offset = 0
@@ -184,8 +197,7 @@ class Onibi(Entity):
         y = get_mesh_height(x, z) + random.uniform(3, 8) # Float high 3-8 units
         return Vec3(x, y, z)
 
-    def update(self):
-        dt = time.dt
+    def manual_update(self, dt, player_pos):
         
         # 1. Animation
         if self.frames:
@@ -229,7 +241,7 @@ class Gloomer(Entity):
         
         self.frame_index = 0
         self.frame_timer = 0
-        self.fps = 10
+        self.fps = 14
         self.texture = self.anim_frames[self.state][0] if self.anim_frames[self.state] else None
         
         self.speed = 4.0 # Half of player speed (8)
@@ -276,7 +288,7 @@ class Gloomer(Entity):
             
         invoke(cleanup, delay=2)
 
-    def manual_update(self, dt):
+    def manual_update(self, dt, player_pos):
         if not self.is_alive or not self.enabled: return
         if not self.anim_frames[self.state]: return
         
@@ -297,7 +309,7 @@ class Gloomer(Entity):
             self.texture = frames[self.frame_index]
 
         # Logic
-        dist = distance(self.position, player.position)
+        dist = distance(self.position, player_pos)
         
         if self.state == 'sleep':
             if dist < self.trigger_dist:
@@ -311,7 +323,7 @@ class Gloomer(Entity):
 
             if self.state == 'attack':
                 # Follow player
-                move_dir = (player.position - self.position)
+                move_dir = (player_pos - self.position)
                 move_dir.y = 0 # Stay on ground
                 if move_dir.length() > 1:
                     self.position += move_dir.normalized() * self.speed * dt
@@ -343,7 +355,7 @@ class Doomstring(Entity):
         self.frames = []
         self.load_frames()
         
-        self.fps = 10
+        self.fps = 18
         self.frame_timer = 0
         self.frame_index = 0
         
@@ -381,17 +393,24 @@ class Doomstring(Entity):
         
         # 2. Sway (Fluid Movement)
         # Mouse rotation sway
-        target_x = -mouse.velocity[0] * self.sway_amount * 5
-        target_y = -mouse.velocity[1] * self.sway_amount * 5
+        mx, my = mouse.velocity[0], mouse.velocity[1]
+        if math.isnan(mx) or math.isnan(my): mx, my = 0, 0
         
-        self.x = lerp(self.x, self.base_pos.x + target_x, dt * self.sway_speed)
-        self.y = lerp(self.y, self.base_pos.y + target_y, dt * self.sway_speed)
+        target_x = -mx * self.sway_amount * 5
+        target_y = -my * self.sway_amount * 5
+        
+        # Safety for dt and position
+        t = clamp(dt * self.sway_speed, 0, 1)
+        if math.isnan(t): t = 0
+        
+        self.x = lerp(self.x, self.base_pos.x + target_x, t)
+        self.y = lerp(self.y, self.base_pos.y + target_y, t)
 
         # Added: Rotation sway
-        target_rotation_z = mouse.velocity[0] * 20
-        target_rotation_x = 30 - mouse.velocity[1] * 10
-        self.rotation_z = lerp(self.rotation_z, target_rotation_z, dt * self.sway_speed)
-        self.rotation_x = lerp(self.rotation_x, target_rotation_x, dt * self.sway_speed)
+        target_rotation_z = mx * 20
+        target_rotation_x = 30 - my * 10
+        self.rotation_z = lerp(self.rotation_z, target_rotation_z, t)
+        self.rotation_x = lerp(self.rotation_x, target_rotation_x, t)
 
         # 3. Bobbing & Floating Effect
         is_moving = any([held_keys['w'], held_keys['a'], held_keys['s'], held_keys['d']])
@@ -431,7 +450,7 @@ class TeleHand(Entity):
         self.frames = []
         self.load_frames()
         
-        self.fps = 10
+        self.fps = 18
         self.frame_timer = 0
         self.frame_index = 0
         
@@ -457,6 +476,7 @@ class TeleHand(Entity):
 
     def update(self):
         dt = time.dt
+        if math.isnan(dt): dt = 0.016
         
         # 1. Animation
         if self.frames:
@@ -467,8 +487,11 @@ class TeleHand(Entity):
                 self.texture = self.frames[self.frame_index]
         
         # 2. Sway (Fluid Movement)
-        target_x_sway = -mouse.velocity[0] * self.sway_amount * 5
-        target_y_sway = -mouse.velocity[1] * self.sway_amount * 5
+        mx, my = mouse.velocity[0], mouse.velocity[1]
+        if math.isnan(mx) or math.isnan(my): mx, my = 0, 0
+        
+        target_x_sway = -mx * self.sway_amount * 5
+        target_y_sway = -my * self.sway_amount * 5
         
         # 3. Bobbing & Floating Effect
         is_moving = any([held_keys['w'], held_keys['a'], held_keys['s'], held_keys['d']])
@@ -483,14 +506,17 @@ class TeleHand(Entity):
         target_y = self.base_pos.y + target_y_sway - jump_offset + float_y
         target_x = self.base_pos.x + target_x_sway + float_x
         
-        self.x = lerp(self.x, target_x, dt * self.sway_speed)
-        self.y = lerp(self.y, target_y, dt * self.sway_speed)
+        t = clamp(dt * self.sway_speed, 0, 1)
+        if math.isnan(t): t = 0
+        
+        self.x = lerp(self.x, target_x, t)
+        self.y = lerp(self.y, target_y, t)
 
         # Rotation sway
-        target_rotation_z = mouse.velocity[0] * 20 - 10
-        target_rotation_x = 20 - mouse.velocity[1] * 10
-        self.rotation_z = lerp(self.rotation_z, target_rotation_z, dt * self.sway_speed)
-        self.rotation_x = lerp(self.rotation_x, target_rotation_x, dt * self.sway_speed)
+        target_rotation_z = mx * 20 - 10
+        target_rotation_x = 20 - my * 10
+        self.rotation_z = lerp(self.rotation_z, target_rotation_z, t)
+        self.rotation_x = lerp(self.rotation_x, target_rotation_x, t)
 
         if is_moving and player.grounded:
             self.bob_timer += dt * self.bob_speed
@@ -498,6 +524,8 @@ class TeleHand(Entity):
             self.y += math.sin(self.bob_timer * 2) * self.bob_amount * 0.4
         else:
             self.bob_timer = lerp(self.bob_timer, 0, dt * 5)
+
+# --- 7.5. WINDOW CONTROLS UI ---
 
 # --- 8. CHUNK SYSTEM ---
 class Chunk:
@@ -513,6 +541,9 @@ class ChunkManager(Entity):
         self.offset = map_size / 2
         self.chunks = {}
         self.active_chunks = []
+        self.cached_active_entities = [] # List of buckets
+        self.update_bucket_count = 4
+        self.current_bucket = 0
         self.last_player_chunk = (9999, 9999)
 
     def add_entity(self, entity):
@@ -521,6 +552,7 @@ class ChunkManager(Entity):
         if (cx, cz) not in self.chunks:
             self.chunks[(cx, cz)] = Chunk()
         self.chunks[(cx, cz)].entities.append(entity)
+        entity.is_alive = getattr(entity, 'is_alive', True)
         entity.enabled = False 
 
     def update(self):
@@ -534,17 +566,20 @@ class ChunkManager(Entity):
         if current_chunk_coord != self.last_player_chunk:
             self.last_player_chunk = current_chunk_coord
             
+            # Deactivate old chunks
             for chunk in self.active_chunks:
                 chunk.active = False
                 for e in chunk.entities:
-                    if not getattr(e, 'is_alive', True): continue
+                    if not e.is_alive: continue
                     try: e.enabled = False
                     except: pass
             
             self.active_chunks = []
+            self.cached_active_entities = [[] for _ in range(self.update_bucket_count)]
             
-            # 5x5 Grid
+            # Activate new chunks (5x5 Grid - Restore visuals)
             radius = 2 
+            entity_count = 0
             for x in range(px - radius, px + radius + 1):
                 for z in range(pz - radius, pz + radius + 1):
                     if (x, z) in self.chunks:
@@ -552,15 +587,21 @@ class ChunkManager(Entity):
                         chunk.active = True
                         self.active_chunks.append(chunk)
                         for e in chunk.entities:
-                            if not getattr(e, 'is_alive', True): continue
+                            if not e.is_alive: continue
                             try: e.enabled = True
                             except: pass
+                            # Spread entities across buckets
+                            self.cached_active_entities[entity_count % self.update_bucket_count].append(e)
+                            entity_count += 1
         
+        # Update all active entities every frame (NOT time-sliced)
+        # But animations within manual_update will check distance to player
         dt = time.dt
-        for chunk in self.active_chunks:
-            for e in chunk.entities:
-                if not getattr(e, 'is_alive', True): continue
-                e.manual_update(dt)
+        ppos = player.position
+        for bucket in self.cached_active_entities:
+            for e in bucket:
+                if e.is_alive:
+                    e.manual_update(dt, ppos)
 
 chunk_manager = ChunkManager(chunk_size=30, map_size=300)
 
@@ -643,7 +684,7 @@ Sky(color=color.black)
 eclipse_pos = (0, 40, 50) 
 eclipse_entity = SkySprite(
     folder_path='assets/eclipse',
-    fps=8,
+    fps=12,
     position=eclipse_pos, 
     scale=45.0, 
     color=color.gray, 
@@ -670,7 +711,7 @@ if os.path.exists(star_folder):
         
         SkySprite(
             folder_path=star_folder,
-            fps=random.randint(6, 12),
+            fps=random.randint(8, 16),
             position=pos,
             scale=random.uniform(6.0, 10.0), 
             color=color.gray 
@@ -698,7 +739,7 @@ def create_forest():
         t_folder = random.choice(tree_folders)
         scale_y = random.uniform(7, 14)
         tree = AnimatedEnvSprite(
-            folder_path=t_folder, ping_pong=True, fps=12,
+            folder_path=t_folder, ping_pong=True, fps=14,
             position=(rx, y_pos + scale_y * 0.2, rz), 
             scale=scale_y, color=color.rgb(70, 70, 70) 
         )
@@ -720,7 +761,7 @@ def create_forest():
         g_folder = random.choice(grass_folders)
         scale = random.uniform(2.0, 3.5)
         grass = AnimatedEnvSprite(
-            folder_path=g_folder, ping_pong=False, fps=8,
+            folder_path=g_folder, ping_pong=False, fps=14,
             position=(rx, y_pos + scale * 0.3, rz), 
             scale=scale, color=color.rgb(40, 40, 40)
         )
@@ -746,7 +787,8 @@ def spawn_onibis():
             oz = cz + random.uniform(-5, 5)
             oy = get_mesh_height(ox, oz) + random.uniform(3, 6)
             
-            Onibi(position=(ox, oy, oz))
+            oni = Onibi(position=(ox, oy, oz))
+            chunk_manager.add_entity(oni)
 
 spawn_onibis()
 
@@ -787,6 +829,37 @@ def update():
         player.y = terrain_y
         player.air_time = 0
         player.grounded = True
+
+def input(key):
+    # Fullscreen
+    is_fullscreen_combo = (
+        key == 'f11' or 
+        (held_keys['alt'] and key == 'enter') or 
+        (held_keys['meta'] and key == 'up arrow') or
+        (held_keys['super'] and key == 'up arrow')
+    )
+    
+    if is_fullscreen_combo:
+        window.fullscreen = not window.fullscreen
+        window.borderless = window.fullscreen
+        return
+
+    # Minimize
+    if key == 'escape':
+        mouse.locked = False
+        mouse.visible = True
+        try:
+            window.minimized = True
+        except:
+            from panda3d.core import WindowProperties
+            wp = WindowProperties()
+            wp.setMinimized(True)
+            base.win.requestProperties(wp)
+        return
+        
+    # Close
+    if key == 'shift+q':
+        application.quit()
 
 if __name__ == '__main__':
     app.run()

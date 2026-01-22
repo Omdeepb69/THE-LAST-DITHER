@@ -14,7 +14,7 @@ class SmackPlayer(Entity):
         self.base_path = 'assets/sopemaru'
         self.directions = ['front', 'back', 'left', 'right']
         
-        self.fps = 12
+        self.fps = 18
         self.frame_timer = 0
         self.current_frame_index = 0
         
