@@ -353,9 +353,11 @@ class Doomstring(Entity):
         )
         self.rest_path = 'assets/doomstring/rest'
         self.pull_path = 'assets/doomstring/pulled'
+        self.release_path = 'assets/doomstring/release'
         self.anim_frames = {
             'rest': self.load_frames(self.rest_path),
-            'pulled': self.load_frames(self.pull_path)
+            'pulled': self.load_frames(self.pull_path),
+            'releasing': self.load_frames(self.release_path)
         }
         
         self.state = 'rest'
@@ -419,12 +421,13 @@ class Doomstring(Entity):
 
     def update(self):
         dt = time.dt
+        if math.isnan(dt): dt = 0.016
         
         # 0. Input & State Handling
         pull_input = held_keys['right mouse'] or held_keys['left shift'] or held_keys['right shift']
         
         if pull_input:
-            if self.state == 'rest':
+            if self.state != 'pulled':
                 self.state = 'pulled'
                 self.frame_index = 0
                 self.frame_timer = 0
@@ -434,12 +437,22 @@ class Doomstring(Entity):
             player.speed = 4 # Slow down movement
         else:
             if self.state == 'pulled':
-                self.state = 'rest'
+                self.state = 'releasing'
                 self.frame_index = 0
                 self.frame_timer = 0
-                player.speed = 8 # Restore movement speed
-            self.target_fov = 90 # Reset zoom
-            self.crosshair.enabled = False
+                self.release_phase = 1 # 1: Animating, 2: Returning
+                # Fire Arrow
+                Arrow(position=camera.world_position + camera.forward * 1, rotation=camera.world_rotation)
+            
+            if self.state == 'releasing':
+                if self.release_phase == 2:
+                    self.target_fov = 90
+                    player.speed = 8
+                    self.crosshair.enabled = False
+            else:
+                self.target_fov = 90 # Reset zoom
+                self.crosshair.enabled = False
+                player.speed = 8
             
         # 0.1 Camera FOV Smooth Lerp
         camera.fov = lerp(camera.fov, self.target_fov, dt * 5)
@@ -463,6 +476,12 @@ class Doomstring(Entity):
                         self.frame_index += 1
                         if self.frame_index >= len(frames):
                             self.frame_index = 6
+                elif self.state == 'releasing':
+                    if self.release_phase == 1:
+                        self.frame_index += 1
+                        if self.frame_index >= len(frames):
+                            self.frame_index = len(frames) - 1 # Hold last frame
+                            self.release_phase = 2 # Start returning
                 else:
                     # Normal rest animation
                     self.frame_index = (self.frame_index + 1) % len(frames)
@@ -491,9 +510,18 @@ class Doomstring(Entity):
         target_rotation_z = mx * 20
         target_rotation_x = 30 - my * 10
         
-        if self.state == 'pulled':
+        if self.state == 'pulled' or (self.state == 'releasing' and self.release_phase == 1):
             target_rotation_x = 60 # Lean forward (Pointing)
-            
+        
+        # If releasing Phase 2, we let it naturally lerp back to default (30)
+        # We also need a way to end the 'releasing' state
+        if self.state == 'releasing' and self.release_phase == 2:
+            # Check if rotation/position is close enough to rest
+            if abs(self.rotation_x - 30) < 1 and abs(self.y - self.base_pos.y) < 0.05:
+                self.state = 'rest'
+                self.frame_index = 0
+                self.frame_timer = 0
+
         self.rotation_z = lerp(self.rotation_z, target_rotation_z, t)
         self.rotation_x = lerp(self.rotation_x, target_rotation_x, t)
 
@@ -581,7 +609,15 @@ class TeleHand(Entity):
         # 2.5 State-based Retraction
         target_z = 1.1
         pull_input = held_keys['right mouse'] or held_keys['left shift'] or held_keys['right shift']
-        if pull_input:
+        # Stay retracted during release Phase 1
+        is_releasing = False
+        if 'doomstring' in globals() or 'doomstring' in locals():
+            try:
+                if doomstring.state == 'releasing' and doomstring.release_phase == 1:
+                    is_releasing = True
+            except: pass
+
+        if pull_input or is_releasing:
             target_z = 0.4 # Pull hand much closer to camera (retraction)
             
         self.z = lerp(self.z, target_z, dt * 5)
@@ -617,6 +653,93 @@ class TeleHand(Entity):
             self.y += math.sin(self.bob_timer * 2) * self.bob_amount * 0.4
         else:
             self.bob_timer = lerp(self.bob_timer, 0, dt * 5)
+
+# --- 7.6. EFFECTS & PROJECTILES ---
+class SonicBoom(Entity):
+    def __init__(self, position, rotation, **kwargs):
+        super().__init__(
+            model='quad',
+            texture=None,
+            position=position,
+            scale=5,
+            unlit=True,
+            **kwargs
+        )
+        self.world_rotation = rotation
+        self.folder = 'assets/effects/sonicboom'
+        self.frames = []
+        self.load_frames()
+        self.fps = 12
+        self.frame_timer = 0
+        self.frame_index = 0
+        if self.frames:
+            self.texture = self.frames[0]
+
+    def load_frames(self):
+        if not os.path.exists(self.folder): return
+        files = sorted([f for f in os.listdir(self.folder) if f.endswith('.png')],
+                      key=lambda x: int(''.join(filter(str.isdigit, x)) or 0))
+        for f in files:
+            t = load_texture(os.path.join(self.folder, f))
+            if t: self.frames.append(t)
+
+    def update(self):
+        dt = time.dt
+        if math.isnan(dt): dt = 0.016
+        
+        if not self.frames:
+            destroy(self)
+            return
+
+        self.frame_timer += time.dt
+        if self.frame_timer >= 1.0 / self.fps:
+            self.frame_timer = 0
+            self.frame_index += 1
+            if self.frame_index >= len(self.frames):
+                destroy(self)
+            else:
+                self.texture = self.frames[self.frame_index]
+
+class Arrow(Entity):
+    def __init__(self, position, rotation, **kwargs):
+        super().__init__(
+            model='cube', # Simple programmatic arrow
+            color=color.white,
+            scale=(0.05, 0.05, 1.5),
+            position=position,
+            **kwargs
+        )
+        self.world_rotation = rotation
+        self.speed = 150
+        self.distance = 0
+        self.booms_spawned = 0
+        self.max_booms = 5
+        self.boom_interval = 10
+        self.lifetime = 2.0
+        
+        # Initial sonic boom at 0
+        self.spawn_boom()
+
+    def spawn_boom(self):
+        SonicBoom(position=self.world_position, rotation=self.world_rotation)
+        self.booms_spawned += 1
+
+    def update(self):
+        dt = time.dt
+        if math.isnan(dt): dt = 0.016
+        
+        move_step = self.forward * self.speed * dt
+        self.position += move_step
+        self.distance += move_step.length()
+        
+        # Sequential sonic booms
+        if self.booms_spawned < self.max_booms:
+            if self.distance >= self.booms_spawned * self.boom_interval:
+                self.spawn_boom()
+
+        self.lifetime -= dt
+        if self.lifetime <= 0:
+            destroy(self)
 
 # --- 7.5. WINDOW CONTROLS UI ---
 
