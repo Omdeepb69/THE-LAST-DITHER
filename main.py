@@ -423,11 +423,16 @@ class Doomstring(Entity):
         dt = time.dt
         if math.isnan(dt): dt = 0.016
         
+        # Self-healing position guards
+        if math.isnan(self.x) or math.isnan(self.y) or math.isnan(self.z):
+            self.position = (0, -1.1, 1.2)
+            self.rotation = (30, 0, 0)
+        
         # 0. Input & State Handling
         pull_input = held_keys['right mouse'] or held_keys['left shift'] or held_keys['right shift']
         
         if pull_input:
-            if self.state != 'pulled':
+            if self.state == 'rest': # Only allow pulling from rest state (COOLDOWN)
                 self.state = 'pulled'
                 self.frame_index = 0
                 self.frame_timer = 0
@@ -442,7 +447,7 @@ class Doomstring(Entity):
                 self.frame_timer = 0
                 self.release_phase = 1 # 1: Animating, 2: Returning
                 # Fire Arrow
-                Arrow(position=camera.world_position + camera.forward * 1, rotation=camera.world_rotation)
+                Arrow(position=camera.world_position + camera.forward * 3, rotation=camera.world_rotation)
             
             if self.state == 'releasing':
                 if self.release_phase == 2:
@@ -591,6 +596,11 @@ class TeleHand(Entity):
         dt = time.dt
         if math.isnan(dt): dt = 0.016
         
+        # Self-healing position guards
+        if hasattr(self, 'x') and (math.isnan(self.x) or math.isnan(self.y) or math.isnan(self.z)):
+            self.position = self.base_pos
+            self.rotation = (20, -10, 0)
+
         # 1. Animation
         if self.frames:
             self.frame_timer += dt
@@ -687,6 +697,10 @@ class SonicBoom(Entity):
         dt = time.dt
         if math.isnan(dt): dt = 0.016
         
+        if math.isnan(self.x) or math.isnan(self.y) or math.isnan(self.z):
+            destroy(self)
+            return
+
         if not self.frames:
             destroy(self)
             return
@@ -728,6 +742,10 @@ class Arrow(Entity):
         dt = time.dt
         if math.isnan(dt): dt = 0.016
         
+        if math.isnan(self.x) or math.isnan(self.y) or math.isnan(self.z):
+            destroy(self)
+            return
+            
         move_step = self.forward * self.speed * dt
         self.position += move_step
         self.distance += move_step.length()
