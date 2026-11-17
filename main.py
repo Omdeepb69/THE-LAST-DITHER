@@ -37,6 +37,45 @@ def binary_alpha(entity):
     if entity.model:
         entity.model.setTransparency(TransparencyAttrib.M_binary)
 
+def upright(entity):
+    """Billboard that only turns about the vertical axis: sprites stay standing on the ground
+    instead of tipping back (and lifting off the floor) when you look up or down."""
+    entity.clearBillboard()
+    entity.setBillboardAxis()
+
+def segment_hits(a, b, cx, cz, radius, y0, y1):
+    """Does the segment a->b pass through an upright cylinder? Returns the hit point or None."""
+    dx, dz = b.x - a.x, b.z - a.z
+    L2 = dx * dx + dz * dz or 1e-6
+    t = max(0.0, min(1.0, ((cx - a.x) * dx + (cz - a.z) * dz) / L2))
+    px, pz = a.x + dx * t, a.z + dz * t
+    py = a.y + (b.y - a.y) * t
+    if (px - cx) ** 2 + (pz - cz) ** 2 < radius * radius and y0 < py < y1:
+        return Vec3(px, py, pz)
+    return None
+
+class AshMote(Entity):
+    """A flake of ash or an ember lifting off something that is burning away (world space)."""
+    def __init__(self, pos, ember=False, big=1.0, **kwargs):
+        c = color.rgb32(255, random.randint(120, 200), 60) if ember else \
+            color.rgb32(*(random.choice(((8, 8, 8), (20, 18, 18), (40, 36, 36)))))
+        super().__init__(model='quad', position=pos, billboard=True, unlit=True, color=c,
+                         scale=random.uniform(0.05, 0.14) * (0.7 if ember else 1) * big, **kwargs)
+        spread = 0.8 * big
+        self.vel = Vec3(random.uniform(-spread, spread), random.uniform(1.2, 3.2) * (1 + (big - 1) * 0.6),
+                        random.uniform(-spread, spread))
+        self.life = self.max_life = random.uniform(0.7, 1.6) * (1 + (big - 1) * 0.4)
+    def update(self):
+        dt = min(time.dt, 1 / 20)
+        self.life -= dt
+        if self.life <= 0:
+            destroy(self)
+            return
+        self.position += self.vel * dt
+        self.vel.x += random.uniform(-2, 2) * dt
+        self.vel.y *= 1 - dt * 0.8
+        self.scale *= 1 - dt * 0.6
+
 # --- 3. ANIMATED SPRITE (PASSIVE - TREES/GRASS) ---
 class AnimatedEnvSprite(Entity):
     def __init__(self, folder_path, ping_pong=False, fps=12, **kwargs):
@@ -58,6 +97,7 @@ class AnimatedEnvSprite(Entity):
         self.model = 'quad'
         self.texture = self.frames[0]
         self.billboard = True
+        upright(self)
         self.collider = None 
         
         self.frame_index = random.randint(0, len(self.frames)-1)
@@ -296,6 +336,8 @@ class Onibi(Entity):
         self.y += math.sin(time.time() * self.bob_speed + id(self)) * 0.02
 
 # --- 6. GLOOMER (STEALTHY PREDATOR) ---
+gloomers = []
+
 class Gloomer(Entity):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -323,6 +365,82 @@ class Gloomer(Entity):
         
         self.speed = 4.0 # Half of player speed (8)
         self.trigger_dist = 12
+        upright(self)
+        # combat
+        self.hp = 2                 # an awake Gloomer takes two arrows; a sleeping one dies to one
+        self.stun = 0.0
+        self.knock = Vec3(0, 0, 0)
+        self.flash = 0.0
+        self.die_t = None
+        self._fx_ready = False
+        gloomers.append(self)
+
+    # -- combat ---------------------------------------------------------------------------
+    def _prep_fx(self):
+        if self._fx_ready:
+            return
+        from arms import DISSOLVE
+        self.shader = DISSOLVE
+        self.set_shader_input('dissolve', 0.0)
+        self.set_shader_input('glow', 0.0)
+        self.set_shader_input('tex_px', Vec2(144, 144))
+        self._fx_ready = True
+
+    def hit(self, direction, point):
+        if self.die_t is not None or not self.is_alive:
+            return
+        self._prep_fx()
+        sneak = self.state == 'sleep'
+        self.hp -= 2 if sneak else 1
+        d = Vec3(direction.x, 0, direction.z)
+        d = d.normalized() if d.length() > 1e-4 else Vec3(0, 0, 1)
+        self.knock = d * (10 if self.hp <= 0 else 7)
+        self.flash = 0.35
+        for _ in range(16):
+            AshMote(point, ember=random.random() < 0.6)
+        if self.hp <= 0:
+            # the killing blow: a gout of embers and a column of black smoke, readable from afar
+            for _ in range(26):
+                AshMote(point + Vec3(0, 0.3, 0), ember=True, big=2.4)
+            for _ in range(14):
+                AshMote(point + Vec3(random.uniform(-0.8, 0.8), 0.6, random.uniform(-0.8, 0.8)), ember=False, big=3.2)
+            self.die_t = 0.0
+            self.collider = None
+            self.mote_t = 0.0
+            story.gloomer_killed()
+        else:
+            self.stun = 0.9
+            if self.state != 'attack':          # woken in pain - and furious
+                self.change_state('attack')
+
+    def _dying(self, dt):
+        t = self.die_t = self.die_t + dt
+        ground = get_mesh_height(self.x, self.z)
+        if t < 0.3:                                 # the shot lands: recoil, squash, shudder
+            k = math.sin(t / 0.3 * math.pi)
+            self.position += self.knock * dt
+            self.knock *= max(0.0, 1 - dt * 7)
+            self.scale = (6 * (1 + 0.35 * k), 6 * (1 - 0.28 * k), 6)
+            self.x += random.uniform(-0.08, 0.08)
+        else:                                       # it slumps and burns away from the top down
+            k = min(1.0, (t - 0.3) / 1.4)
+            e = 1 - (1 - k) ** 2
+            self.scale = (6 * (1 + 0.18 * e), 6 * (1 - 0.5 * e), 6)
+            self.set_shader_input('dissolve', e)
+            self.mote_t += dt
+            while self.mote_t > 0.05:
+                self.mote_t -= 0.05
+                hgt = self.scale_y * (0.15 + random.uniform(-0.2, 0.45))
+                AshMote(Vec3(self.x + random.uniform(-1.6, 1.6), ground + max(0.2, hgt), self.z + random.uniform(-0.6, 0.6)),
+                        ember=random.random() < 0.3)
+        self.y = ground + self.scale_y * 0.15
+        if t > 1.75:
+            pile = Prop('assets/gloomer_ash', fps=5, scale=4.5, position=(self.x, 0, self.z))
+            pile.y = ground + 4.5 * (0.5 - 6 / 144) - 0.05
+            self.is_alive = False
+            if self in gloomers:
+                gloomers.remove(self)
+            destroy(self)
 
     def load_animation(self, folder):
         frames = []
@@ -370,6 +488,23 @@ class Gloomer(Entity):
     def manual_update(self, dt, player_pos):
         if not self.is_alive or not self.enabled: return
         if not self.anim_frames[self.state]: return
+        if self.flash > 0:
+            self.flash = max(0.0, self.flash - dt)
+            self.set_shader_input('glow', self.flash / 0.35 * 0.9)
+        if self.die_t is not None:
+            self._dying(dt)
+            return
+        if self.stun > 0:                           # staggered: knocked back, shuddering
+            self.stun -= dt
+            self.position += self.knock * dt
+            self.knock *= max(0.0, 1 - dt * 6)
+            w = math.sin(self.stun * 40) * self.stun * 0.35
+            self.scale = (6 * (1 + w), 6 * (1 - w), 6)
+            self.x += random.uniform(-0.05, 0.05) * self.stun
+            self.y = get_mesh_height(self.x, self.z) + self.scale_y * 0.15
+            if self.stun <= 0:
+                self.scale = 6
+            return
         
         # Handle Animation
         frames = self.anim_frames[self.state]
@@ -835,9 +970,18 @@ class Arrow(Entity):
         prev = self.world_position
         self.position += move_step
         self.distance += move_step.length()
-        if story.arrow_hit(prev, self.world_position):
+        cur = self.world_position
+        if story.arrow_hit(prev, cur):
             destroy(self)
             return
+        for gl in gloomers:
+            if gl.is_alive and gl.enabled and gl.die_t is None:
+                g_ = get_mesh_height(gl.x, gl.z)
+                hp_ = segment_hits(prev, cur, gl.x, gl.z, 1.7, g_ - 0.5, g_ + 3.6)
+                if hp_ is not None:
+                    gl.hit(cur - prev, hp_)
+                    destroy(self)
+                    return
         
         # Sequential sonic booms
         if self.booms_spawned < self.max_booms:
@@ -1373,6 +1517,8 @@ class Prop(Entity):
     def __init__(self, folder=None, fps=10, loop=True, ground=None, billboard=True, **kwargs):
         super().__init__(model='quad', billboard=billboard, double_sided=not billboard, unlit=True, **kwargs)
         binary_alpha(self)
+        if billboard:
+            upright(self)
         self.raw, self.fps, self.loop, self.t, self.i, self.on_done = [], fps, loop, 0.0, 0, None
         if ground is not None:
             self.y = ground + self.scale_y * (0.5 - 8 / 144)
@@ -1666,6 +1812,39 @@ def update_sea(dt):
     s['boat'].y = s['boat_y'] + math.sin(t * 1.3) * 0.12
 
 # --- 11e. THE SHRINE OF THE LANTERN KEEPERS (+Z end) ---
+COLUMN_REF_H = 11.0          # the column texture's v spans this height (iron bands stay level)
+
+def cylinder_mesh(radius, height, sides=14, broken=None, y0=0.0, v_scale=None, shade=1.0, cap=True):
+    """Flat-shaded stone cylinder (vertex colours do the lighting, like the cliffs).
+    broken: a random.Random -> jagged, snapped-off top."""
+    v_scale = v_scale or COLUMN_REF_H
+    tops = [height] * sides
+    if broken is not None:
+        tops = [height - broken.uniform(0, height * 0.22) for _ in range(sides)]
+    verts, tris, uvs, cols = [], [], [], []
+    def push(p, uv, c):
+        verts.append(p); uvs.append(uv); cols.append(c); tris.append(len(verts) - 1)
+    for k in range(sides):
+        a0, a1 = k / sides * 2 * math.pi, (k + 1) / sides * 2 * math.pi
+        n = Vec3(math.cos((a0 + a1) / 2), 0, math.sin((a0 + a1) / 2))
+        lam = max(0.0, n.dot(Vec3(CLIFF_LIGHT.x, 0, CLIFF_LIGHT.z).normalized()))
+        sh = min(1.0, (0.5 + 0.5 * lam) * shade)
+        c = color.rgb(sh, sh, sh)
+        p00 = Vec3(math.cos(a0) * radius, y0, math.sin(a0) * radius)
+        p10 = Vec3(math.cos(a1) * radius, y0, math.sin(a1) * radius)
+        p01 = Vec3(math.cos(a0) * radius, y0 + tops[k], math.sin(a0) * radius)
+        p11 = Vec3(math.cos(a1) * radius, y0 + tops[(k + 1) % sides], math.sin(a1) * radius)
+        u0, u1 = k / sides * 2, (k + 1) / sides * 2
+        for p_, uv in ((p00, (u0, y0 / v_scale)), (p10, (u1, y0 / v_scale)), (p11, (u1, (y0 + tops[(k + 1) % sides]) / v_scale)),
+                       (p00, (u0, y0 / v_scale)), (p11, (u1, (y0 + tops[(k + 1) % sides]) / v_scale)), (p01, (u0, (y0 + tops[k]) / v_scale))):
+            push(p_, uv, c)
+        if cap:                                       # top: pale where it was snapped, flat if whole
+            cc = color.rgb(0.95 * shade, 0.95 * shade, 0.93 * shade) if broken is None else color.rgb(0.85, 0.84, 0.8)
+            ctr = Vec3(0, y0 + (sum(tops) / sides if broken is not None else height), 0)
+            for p_ in (ctr, p11, p01):
+                push(p_, (p_.x * 0.3, p_.z * 0.3), cc)
+    return Mesh(vertices=verts, triangles=tris, uvs=uvs, colors=cols)
+
 temple_parts = []
 
 def build_temple():
@@ -1719,12 +1898,31 @@ def build_temple():
     for side in (-1, 1):
         wall(cx + side * (gate_half + seg / 2), sz, seg, True, short_w)
 
+    col_tex = load_texture('assets/shrine/column_tex.png')
+
     def column(path, x, z, scale, collide=True):
-        c = T(Prop(path, scale=scale, position=(x, 0, z), color=color.white))
-        c.y = ty + scale * (0.5 - 6 / 144)
+        """A real round stone column (3D, so it seats into walls instead of slicing through
+        them): plinth, shaft, capital - or a snapped stump with its fallen drums beside it."""
+        broken = 'broken' in path
+        r_ = 0.85 if scale < 12 else 1.0
+        h = scale * (rng.uniform(0.3, 0.6) if broken else 0.9)
+        T(Entity(model=cylinder_mesh(r_ * 1.45, 0.55, sides=12, shade=0.8), texture=col_tex,
+                 position=(x, ty, z), unlit=True, double_sided=True))                        # plinth
+        T(Entity(model=cylinder_mesh(r_, h, broken=rng if broken else None, y0=0.0), texture=col_tex,
+                 position=(x, ty + 0.5, z), unlit=True, double_sided=True))                   # shaft
+        if not broken:
+            T(Entity(model=cylinder_mesh(r_ * 1.35, 0.7, sides=12, y0=0.0, shade=0.9), texture=col_tex,
+                     position=(x, ty + 0.5 + h, z), unlit=True, double_sided=True))           # capital
+        else:
+            for k in range(rng.randint(1, 2)):                                               # fallen drums
+                L = rng.uniform(1.6, 2.6)
+                a = rng.uniform(0, 2 * math.pi)
+                d_ = rng.uniform(2.2, 3.4)
+                T(Entity(model=cylinder_mesh(r_ * 0.95, L, sides=12, y0=-L / 2), texture=col_tex,
+                         position=(x + math.cos(a) * d_, ty + r_ * 0.95, z + math.sin(a) * d_),
+                         rotation=(0, math.degrees(a) + rng.uniform(-30, 30), 90), unlit=True, double_sided=True))
         if collide:
-            T(Entity(position=(x, ty + 3, z), scale=(1.4, 6, 1.4), collider='box'))
-        return c
+            T(Entity(position=(x, ty + 3, z), scale=(r_ * 2, 6, r_ * 2), collider='box'))
 
     # corner columns hide the panel joins; two tall columns carry the gate lintel
     for (x, z) in ((cx - half, cz + half), (cx + half, cz + half), (cx - half, sz), (cx + half, sz)):
@@ -2014,6 +2212,11 @@ class Story(Entity):
         else:
             self.objective.set('Return to the temple')
             self.door_anim = 0.0
+
+    def gloomer_killed(self):
+        self.kills = getattr(self, 'kills', 0) + 1
+        if self.kills == 1:
+            self.say("It came apart like wet ash. The others will have heard that.")
 
     def gloomer_woke(self):
         if not self.gloomer_warned and self.stage != 'intro':

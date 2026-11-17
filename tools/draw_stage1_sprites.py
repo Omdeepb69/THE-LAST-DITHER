@@ -1511,6 +1511,125 @@ def draw_medallion(seed=91):
     return cv
 
 
+HANDSKIN = [G3, G4, (170, 170, 168), L1, (212, 212, 210)]
+
+
+def draw_right_hand_grip():
+    """Right hand seen from behind, fist closed around a lantern's bail handle. The fist sits
+    up-left and the forearm runs out of the bottom-right corner (it continues off screen).
+    Matches the left (bow) hand: flat pale skin, black outline, a wine wrap at the wrist."""
+    cv = Canvas(144, 144)
+    m, d = mask_canvas(144, 144)
+    d.polygon([(40, 44), (62, 36), (144, 104), (144, 144), (112, 144)], fill=255)      # forearm
+    d.rounded_rectangle([16, 16, 58, 50], radius=8, fill=255)                          # back of the hand
+    for k in range(4):                                                                 # knuckle bumps
+        d.ellipse([16 + k * 10, 10, 28 + k * 10, 22], fill=255)
+    for k in range(4):                                                                 # curled fingers
+        d.rounded_rectangle([17 + k * 10, 28, 26 + k * 10, 56], radius=4, fill=255)
+    d.ellipse([6, 24, 26, 48], fill=255)                                               # thumb across the front
+    paint_mask(cv, m, HANDSKIN, 13, grain=0.08, vgrad=0.1)
+    mask_outline(cv, m)
+    for k in range(4):
+        x0 = 17 + k * 10
+        for y in range(30, 56):                                                        # gaps between fingers
+            cv.set(x0 + 9, y, K)
+        cv.line(x0 + 2, 40, x0 + 6, 40, G3)                                            # middle joint crease
+        cv.line(x0 + 2, 53, x0 + 6, 53, G3)                                            # fingertip curling under
+        cv.set(x0 + 4, 14, W); cv.set(x0 + 5, 14, W)                                   # knuckle highlight
+        cv.set(x0 + 4, 21, G3); cv.set(x0 + 6, 21, G3)
+    for y in range(28, 46):                                                            # thumb edge + nail
+        cv.set(26 - (y - 28) // 6, y, K)
+    cv.rect(11, 29, 15, 33, (230, 226, 220)); cv.line(11, 34, 15, 34, G3)
+    for k in range(8):                                                                 # wine wrap at the wrist
+        cv.line(56 + k, 48 + k, 72 + k, 40 + k, WINE if k % 3 else BLOOD)
+    cv.line(62, 62, 72, 74, K)                                                         # old scar
+    cv.line(63, 62, 73, 74, BLOOD)
+    for a in range(200, 341, 4):                                                       # bail handle over the fist
+        t = math.radians(a)
+        cv.set(int(37 + math.cos(t) * 22), int(18 + math.sin(t) * 12), RUST[3])
+        cv.set(int(37 + math.cos(t) * 22), int(19 + math.sin(t) * 12), K)
+    for y in range(52, 60):                                                            # ...and out of the bottom
+        cv.set(36, y, RUST[3]); cv.set(37, y, K)
+    return cv
+
+
+def draw_hanging_lantern(f, frames=6):
+    """Lantern with a bail handle on top; drawn hanging from the top-centre so it can pivot."""
+    cv = Canvas(144, 144)
+    for a in range(180, 361, 3):                                                       # bail handle
+        t = math.radians(a)
+        cv.set(int(72 + math.cos(t) * 13), int(16 + math.sin(t) * 14), RUST[3])
+        cv.set(int(72 + math.cos(t) * 13), int(17 + math.sin(t) * 14), K)
+    cv.set(72, 2, RUST[4]); cv.set(72, 3, RUST[4])
+    draw_lantern_body(cv, 72, 10, f, frames)
+    return cv
+
+
+def draw_column_tex():
+    """Wrap-around texture for the round 3D shrine columns: pale, cracked, vine-wound,
+    two rusted iron bands. Tiles horizontally; v spans the full column height."""
+    w, h = 64, 160
+    cv = Canvas(w, h)
+    r = random.Random(41)
+    n = ValueNoise(41, 8, 10)
+    for y in range(h):
+        for x in range(w):
+            v = 0.72 + (n(x / 6.0, y / 6.0) - 0.5) * 0.3 - (y / h) * 0.12
+            cv.set(x, y, flat_pick([G3, G4, (170, 167, 162), L1, (224, 220, 212)], v, x, y))
+    for by in (int(h * 0.22), int(h * 0.78)):
+        for x in range(w):
+            cv.set(x, by, RUST[3]); cv.set(x, by + 1, RUST[2]); cv.set(x, by + 2, K)
+    for _ in range(5):
+        x, y = r.randrange(w), r.randrange(h)
+        for _ in range(r.randint(12, 34)):
+            cv.set(x % w, y % h, K)
+            cv.set((x - 1) % w, y % h, W)
+            y += 1
+            x += r.choice((-1, 0, 0, 1))
+    for _ in range(3):
+        vine(cv, r.randrange(w), h - 1, -math.pi / 2 + r.uniform(-0.7, 0.7), r.randint(60, 140), r,
+             gravity=-0.02, leaf=0.2, branch=0.1, wrap=(w, h))
+    for _ in range(18):
+        x, y = r.randrange(w), r.randrange(h)
+        for _ in range(r.randint(2, 4)):
+            cv.set((x + r.randint(-1, 1)) % w, min(h - 1, max(0, y + r.randint(-1, 1))), G3)
+    return cv
+
+
+def draw_ash_pile(f, frames=4):
+    """What a Gloomer leaves: a low heap of black ash, bone shards, a few dying embers."""
+    cv = Canvas(144, 144)
+    r = random.Random(7)
+    m, d = mask_canvas(144, 144)
+    d.ellipse([30, 118, 114, 146], fill=255)
+    d.ellipse([46, 108, 98, 138], fill=255)
+    mp = m.load()
+    for y in range(100, 144):
+        for x in range(20, 124):
+            if mp[x, y]:
+                v = 0.25 + (bayer(x, y) - 0.5) * 0.3 + (138 - y) / 90
+                cv.set(x, y, dither_pick([K, D1, D2, D3, G1], v, x, y))
+    mask_outline(cv, m)
+    for _ in range(6):                                                                  # bone shards
+        x, y = r.randint(40, 100), r.randint(114, 130)
+        ln = r.randint(4, 9)
+        a = r.uniform(-0.6, 0.6)
+        cv.line(x, y, int(x + math.cos(a) * ln), int(y + math.sin(a) * ln), L1)
+    for k in range(5):                                                                  # its teeth
+        cv.set(60 + k * 4, 122, W); cv.set(60 + k * 4, 123, G4)
+    rr = random.Random(100 + f)
+    for _ in range(9):
+        x, y = rr.randint(38, 106), rr.randint(112, 134)
+        if mp[x, y]:
+            cv.set(x, y, EMB2 if rr.random() < 0.4 else EMB1)
+    for y in range(60, 112):                                                            # thin smoke
+        t = (112 - y) / 52
+        x = 72 + int(math.sin(y / 8.0 + f / frames * 6.28) * (2 + t * 6))
+        if bayer(x, y) < 0.45 * (1 - t):
+            cv.set(x, y, G2)
+    return cv
+
+
 # ═════════════════════════════════════════════════════════════════════════════════════════
 def main():
     for i in range(3):
@@ -1590,6 +1709,12 @@ def main():
     save(draw_wet_sand(), 'ocean', 'wet_sand.png')
 
     save(draw_medallion(), 'items', 'medallion.png')
+    save(draw_right_hand_grip(), 'items', 'right_hand_grip.png')
+    for f in range(6):
+        save(draw_hanging_lantern(f, 6), 'items', 'hanging_lantern', f'{f}.png')
+    save(draw_column_tex(), 'shrine', 'column_tex.png')
+    for f in range(4):
+        save(draw_ash_pile(f, 4), 'gloomer_ash', f'{f}.png')
 
     print(f'wrote {len(WRITTEN)} files')
     if '--sheet' in sys.argv:

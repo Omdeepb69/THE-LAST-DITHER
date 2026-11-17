@@ -147,19 +147,32 @@ class Arms(Entity):
             e.set_shader_input('tex_px', Vec2(144, 144))
 
         # held lantern
+        # a right hand grips the bail handle; the lantern swings from a pivot at the fist
         self.lantern_rig = Entity(parent=camera, enabled=False)
-        self.lantern = Entity(parent=self.lantern_rig, model='quad', unlit=True, scale=0.9,
-                              position=(0.36, 0.12, 1.05), origin=(0, 0.42))
+        # fist at canvas px (37, 32); the handle leaves the fist at px (36.5, 60)
+        HAND_S = 0.62
+        FIST = Vec3(0.56, 0.04, 1.05)
+        HAND_POS = FIST - Vec3((37 - 72) / 144 * HAND_S, (72 - 32) / 144 * HAND_S, 0)
+        self.rhand = Entity(parent=self.lantern_rig, model='quad', unlit=True, scale=HAND_S,
+                            position=HAND_POS, texture=load_texture('assets/items/right_hand_grip.png'))
+        self._prep(self.rhand, bin_order=56)
+        self.lan_pivot = Entity(parent=self.lantern_rig,
+                                position=HAND_POS + Vec3((36.5 - 72) / 144 * HAND_S, (72 - 60) / 144 * HAND_S, 0.005))
+        self.lan_base = (HAND_POS, self.lan_pivot.position)
+        self.lantern = Entity(parent=self.lan_pivot, model='quad', unlit=True, scale=0.95, origin=(0, 0.48))
         self._prep(self.lantern)
-        self.lantern_frames = raw_frames(_frames('assets/items/held_lantern'))
-        self.lantern.texture = _frames('assets/items/held_lantern')[0]
+        self.lantern_frames = raw_frames(_frames('assets/items/hanging_lantern'))
+        self.lantern.texture = _frames('assets/items/hanging_lantern')[0]
         self.lan_ang = self.lan_vel = 0.0
         self.lan_t, self.lan_i = 0.0, 0
 
         # held map
         self.map_rig = Entity(parent=camera, enabled=False)
+        # carried low so you can see where you're going; hold Right Mouse to raise it and read
         self.map = Entity(parent=self.map_rig, model='quad', unlit=True, scale=0.62,
-                          position=(0, -0.1, 0.9))
+                          position=(0, -0.47, 0.9), rotation_x=32)
+        self.map_read = 0.0
+        self.map_hint = PixelImage(build_hint([('RMB', 'read the map')]), x=window.aspect_ratio / 2 - 0.17, y=-0.46, z=-1, enabled=False)
         self._prep(self.map)
         self.map_base = Image.open('assets/items/held_map.png').convert('RGBA')
         self.map_t = 0.0
@@ -245,7 +258,7 @@ class Arms(Entity):
         return {'doomstring': self.bow_rig, 'lantern': self.lantern_rig, 'map': self.map_rig}[key]
 
     def sprites(self, key):
-        return {'doomstring': [self.bow], 'lantern': [self.lantern], 'map': [self.map]}[key]
+        return {'doomstring': [self.bow], 'lantern': [self.lantern, self.rhand], 'map': [self.map]}[key]
 
     def bow_ready(self):
         return self.current == 'doomstring' and self.state == 'drawn' and not self.inventory_open
@@ -606,7 +619,8 @@ class Arms(Entity):
         bow_active = self.current == 'doomstring' and self.state in ('drawn', 'drawing') and self.bow.enabled
         if not bow_active or self.inventory_open:
             # the bow normally owns speed / FOV; when it is put away, we do
-            self.player.speed = 5 if (self.current == 'map' and self.state == 'drawn') else 8
+            reading = self.current == 'map' and self.state == 'drawn' and self.map_read > 0.5
+            self.player.speed = 4 if reading else 8
             target = 80 if self.inventory_open else 90
             camera.fov += (target - camera.fov) * min(1.0, dt * 6)
 
@@ -620,18 +634,37 @@ class Arms(Entity):
                 self.lan_i = (self.lan_i + 1) % len(self.lantern_frames)
                 self.lantern.model.setTexture(self.lantern_frames[self.lan_i], 1)
             walk = held_keys['w'] or held_keys['a'] or held_keys['s'] or held_keys['d']
-            push = mouse.velocity[0] * 900 + (math.sin(time.time() * 9) * 40 if walk else 0)
+            tt = time.time()
+            bob = Vec3(math.cos(tt * 4.5) * 0.008, abs(math.sin(tt * 4.5)) * -0.018, 0) if walk else \
+                Vec3(0, math.sin(tt * 1.6) * 0.005, 0)
+            self.rhand.position = self.lan_base[0] + bob
+            self.lan_pivot.position = self.lan_base[1] + bob
+            push = mouse.velocity[0] * 900 + (math.sin(tt * 9) * 40 if walk else 0)
             self.lan_vel += (-self.lan_ang * 40 - self.lan_vel * 3 + push) * dt
             self.lan_ang += self.lan_vel * dt
             self.lan_ang = max(-35, min(35, self.lan_ang))
-            self.lantern.rotation_z = self.lan_ang
+            self.lan_pivot.rotation_z = self.lan_ang
 
         if self.map_rig.enabled:
             self.map_t += dt
             if self.map_t > 0.2:
                 self.map_t = 0
                 self._refresh_map()
-            self.map.y = -0.1 + math.sin(time.time() * 1.4) * 0.006
+            want = 1.0 if (held_keys['right mouse'] or held_keys['left shift']) and self.state == 'drawn' \
+                and not self.inventory_open else 0.0
+            self.map_read += (want - self.map_read) * min(1.0, dt * 7)
+            r = self.map_read
+            e = r * r * (3 - 2 * r)
+            walk = held_keys['w'] or held_keys['a'] or held_keys['s'] or held_keys['d']
+            sway = math.sin(time.time() * 9) * 0.01 * (1 - e) if walk else 0.0
+            self.map.y = -0.47 + 0.37 * e + math.sin(time.time() * 1.4) * 0.006 + abs(sway)
+            self.map.x = sway * 0.6
+            self.map.rotation_x = 32 * (1 - e)
+            self.map.scale = 0.62 + 0.06 * e
+        show_hint = self.map_rig.enabled and self.state == 'drawn' and self.map_read < 0.3 \
+            and not self.inventory_open and self.input_enabled
+        if show_hint != self.map_hint.enabled:
+            self.map_hint.enabled = show_hint
 
 
 _cache = {}
