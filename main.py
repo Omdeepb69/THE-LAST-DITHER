@@ -430,6 +430,8 @@ class Gloomer(Entity):
         self.die_t = 0.0
         self.mote_t = 0.0
         self.collider = None
+        if sfx:
+            sfx.play_at('gloomer_death', self.world_position, vol=1.0, radius=70)
         side = Vec3(-d.z, 0, d.x)
         for _ in range(26):                                   # ichor bursts out of the wound
             v = d * random.uniform(1.5, 5) + side * random.uniform(-2.5, 2.5) + Vec3(0, random.uniform(2.5, 6), 0)
@@ -485,6 +487,8 @@ class Gloomer(Entity):
         if new_state == self.state: return
         if new_state == 'transform':
             story.gloomer_woke()
+            if sfx:
+                sfx.play_at('gloomer_wake', self.world_position, vol=0.9, radius=40)
         self.state = new_state
         self.frame_index = 0
         self.frame_timer = 0
@@ -492,6 +496,8 @@ class Gloomer(Entity):
             self.texture = self.anim_frames[self.state][0]
 
     def trigger_jumpscare(self):
+        if sfx:
+            sfx.play('jumpscare', vol=1.0)
         # Disable player
         player.enabled = False
         player.cursor.visible = True
@@ -578,6 +584,7 @@ class Gloomer(Entity):
         self.y = get_mesh_height(self.x, self.z) + self.scale_y * 0.15
 
 arms = None   # set once the player's hands exist (section 11g)
+sfx = None    # the sound engine (section 11g)
 
 # --- 7. DOOMSTRING (PLAYER WEAPON) ---
 class Doomstring(Entity):
@@ -2138,6 +2145,11 @@ def paint_map(img):
 
 arms = Arms(doomstring, hand, player, paint_map, TerrainFPC)
 
+from sound import Sound
+import arms as _arms_module
+sfx = Sound(lambda: (camera.world_position, camera.right))
+_arms_module.SFX = sfx
+
 # --- 11g. STORY DIRECTOR ---
 LINES_INTRO = [
     "The eclipse has not moved in a long time.",
@@ -2246,6 +2258,7 @@ class Story(Entity):
         if door_frames:
             temple['door'].texture = door_frames[min(self.rung, len(door_frames) - 1)]
         self.say(*LINES_RING[self.rung])
+        sfx.play_at('stone_ring', Vec3(st.x, st.y, st.z), vol=1.0, radius=160)
         if self.rung == 2:
             self.show_phantom()
         if self.rung < 3:
@@ -2273,6 +2286,7 @@ class Story(Entity):
                 phantom.position = (x, get_mesh_height(x, z) + 5 * (0.5 - 6 / 144), z)
                 phantom.enabled = True
                 self.phantom_t = 0.0
+                sfx.play_at('whisper', phantom.position, vol=0.9, radius=60)
                 return
 
     # -- input ---------------------------------------------------------------------------
@@ -2286,12 +2300,15 @@ class Story(Entity):
         self.stage = 'shore'
         self.prompt.set()
         temple['brazier'].play('assets/temple/brazier_lit', fps=12)
+        sfx.play('brazier_ignite', vol=0.9)
         arms.add_item('ember')
         self.say(*LINES_LIT)
         self.say("A coal of the first flame came away in your hand. (Tab)")
         self.objective.set('Follow the lanterns to the shore')
         for k, pl in enumerate(path_lanterns):
             invoke(pl.play, 'assets/path_lantern/lit', 8, delay=1.0 + k * 0.45)
+            invoke(lambda p_=pl: sfx.play_at('lantern_ignite', p_.position, vol=0.8, radius=90),
+                   delay=1.0 + k * 0.45)
         cartographer.enabled = True
 
     def _near(self, p, r):
@@ -2305,6 +2322,9 @@ class Story(Entity):
 
         if self.stage == 'intro':
             t = self.t
+            if not getattr(self, 'title_sounded', False) and t > 0.4:
+                self.title_sounded = True
+                sfx.play('title_sting', vol=0.8)
             self.fade.alpha = 1 if t < 2 else max(0.0, 1 - (t - 2) / 3)
             a = smoothstep(0.5, 1.8, t) * (1 - smoothstep(4.0, 5.5, t))
             self.card.alpha = a
@@ -2322,6 +2342,8 @@ class Story(Entity):
                 phantom.enabled = False
 
         if self.door_anim is not None:          # the door sinks into the terrace
+            if self.door_anim < 2.0 <= self.door_anim + dt:
+                sfx.play_at('door_grind', Vec3(TEMPLE_C[0], TEMPLE_Y + 3, temple['gate_z']), vol=1.0, radius=180)
             self.door_anim += dt
             if self.door_anim > 2.0:
                 k = min(1.0, (self.door_anim - 2.0) / 3.5)
@@ -2358,6 +2380,7 @@ class Story(Entity):
         if self.stage == 'ending' and not self.busy():
             if self.end_t is None:
                 self.end_t = 0.0
+                sfx.play('end_sting', vol=0.9)
                 self.fade.enabled = True
                 self.fade.alpha = 0
             self.end_t += dt
@@ -2369,6 +2392,107 @@ class Story(Entity):
                 self.card.alpha = min(1.0, (self.end_t - 3.5) / 2)
 
 story = Story()
+
+# --- 11g'. SOUND DIRECTOR: ambience, footsteps, things that hum and breathe ---
+class SoundDirector(Entity):
+    def __init__(self):
+        super().__init__()
+        self.wind = sfx.loop('amb_wind')
+        self.drone = sfx.loop('amb_drone')
+        self.sea = sfx.loop('amb_sea')
+        self.brazier = sfx.loop('fire_big')
+        self.lantern = sfx.loop('fire_loop')
+        self.onibi = sfx.loop('onibi_hum')
+        self.skitter = sfx.loop('gloomer_skitter')
+        self.heart = sfx.loop('heartbeat')
+        self.step_acc = 0.0
+        self.last = Vec3(player.x, 0, player.z)
+        self.was_grounded = True
+        self.bow_state = doomstring.state
+        self.objective = None
+
+    def surface(self):
+        if on_pier(player.x, player.z):
+            return 'step_wood', 3
+        if math.hypot(player.x - TEMPLE_C[0], player.z - TEMPLE_C[1]) < 23:
+            return 'step_stone', 3
+        return 'step_ash', 4
+
+    def update(self):
+        dt = min(time.dt, 1 / 20)
+        here = Vec3(player.x, 0, player.z)
+        moved = (here - self.last).length()
+        self.last = here
+
+        # footsteps: one per stride of ground covered; a heavier one on landing
+        if player.grounded and moved < 3:
+            self.step_acc += moved
+            stride = 2.9 if player.sprinting else 2.2
+            if self.step_acc >= stride:
+                self.step_acc = 0.0
+                name, n = self.surface()
+                sfx.play_var(name, n, vol=0.42 if player.sprinting else 0.32)
+                if arms.lantern_rig.enabled:                        # every step nudges the lantern
+                    arms.lan_fvel += random.uniform(-25, 25)
+                    arms.lan_vel += random.uniform(-20, 20)
+        if player.grounded and not self.was_grounded:
+            name, n = self.surface()
+            sfx.play_var(name, n, vol=0.6, pitch_jitter=0.04)
+        self.was_grounded = player.grounded
+
+        # the bow: creak as it draws, scream as it looses
+        st = doomstring.state
+        if st != self.bow_state:
+            if st == 'pulled':
+                sfx.play('bow_draw', vol=0.55)
+            elif st == 'releasing' and self.bow_state == 'pulled':
+                sfx.play('bow_release', vol=0.85)
+            self.bow_state = st
+
+        # a soft chime whenever the objective changes
+        cur = story.objective.current
+        if cur != self.objective:
+            if self.objective is not None and cur and cur[0]:
+                sfx.play('objective', vol=0.4)
+            self.objective = cur
+
+        # ambience
+        r = math.hypot(player.x, player.z)
+        self.wind.set(0.26 + 0.18 * min(1.0, r / VALLEY_R))
+        self.drone.set(0.16 if story.stage != 'ending' else 0.3)
+        g, pan = sfx.spatial(Vec3(player.x, WATER_Y, SHORE_Z - 6), radius=55)
+        self.sea.set(0.85 * g, pan)
+        if story.stage in ('shore', 'ending'):
+            g, pan = sfx.spatial(temple['altar'] + Vec3(0, 1.5, 0), radius=32)
+            self.brazier.set(0.8 * g, pan)
+        holding_lantern = arms.current == 'lantern' and arms.state in ('drawn', 'drawing')
+        self.lantern.set(0.3 if holding_lantern else 0.0, 0.3)
+        best = (0.0, 0.0)
+        for st_ in lantern_stones:
+            if st_.rung:
+                g, pan = sfx.spatial(Vec3(st_.x, st_.y + 3, st_.z), radius=26)
+                best = max(best, (g, pan))
+        self.onibi.set(0.45 * best[0], best[1])
+
+        # Gloomers: a skittering when one hunts you, and your heartbeat when it gets close
+        hunt, near = (0.0, 0.0), 99.0
+        for gl in gloomers:
+            if not gl.is_alive or not gl.enabled or gl.die_t is not None:
+                continue
+            if gl.state in ('transform', 'attack'):
+                d = math.hypot(gl.x - player.x, gl.z - player.z)
+                near = min(near, d)
+                if gl.state == 'attack':
+                    hunt = max(hunt, sfx.spatial(gl.world_position, radius=30))
+        self.skitter.set(0.75 * hunt[0], hunt[1])
+        closeness = max(0.0, 1 - near / 20)
+        self.heart.set(0.8 * closeness)
+        if self.heart.snd is not None:
+            self.heart.snd.setPlayRate(1.0 + 0.45 * closeness)
+
+        sfx.step(dt)
+
+sound_director = SoundDirector()
 
 # --- 11h. PERFORMANCE TWEAKS ---
 SkyAnimator()

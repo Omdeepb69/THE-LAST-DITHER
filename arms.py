@@ -88,6 +88,14 @@ def raw_frames(textures):
     return [t._texture for t in textures]
 
 
+SFX = None          # set by main.py once the sound engine exists
+
+
+def _sfx(name, **kw):
+    if SFX is not None:
+        SFX.play(name, **kw)
+
+
 class EmberMote(Entity):
     """A spark that lifts off a burning-away sprite."""
 
@@ -154,13 +162,14 @@ class Arms(Entity):
         # held lantern
         # no hand holds it: the sigil in the left palm keeps it aloft, like it does the bow
         self.lantern_rig = Entity(parent=camera, enabled=False)
-        self.lan_home = Vec3(0.3, 0.02, 1.05)
+        self.lan_home = Vec3(0.22, 0.15, 0.78)
         self.lan_pivot = Entity(parent=self.lantern_rig, position=self.lan_home)
-        self.lantern = Entity(parent=self.lan_pivot, model='quad', unlit=True, scale=0.75, origin=(0, 0.42))
+        self.lantern = Entity(parent=self.lan_pivot, model='quad', unlit=True, scale=0.6, origin=(0, 0.42))
         self._prep(self.lantern)
         self.lantern_frames = raw_frames(_frames('assets/items/hanging_lantern'))
         self.lantern.texture = _frames('assets/items/hanging_lantern')[0]
         self.lan_ang = self.lan_vel = 0.0
+        self.lan_fang = self.lan_fvel = 0.0
         self.lan_off = Vec2(0, 0)
         self.lan_offv = Vec2(0, 0)
         self.lan_thread = [self._dot(54) for _ in range(14)]
@@ -273,6 +282,7 @@ class Arms(Entity):
                 self.bow.state = 'rest'
             self.bow.crosshair.enabled = False
         self.state = 'holstering'
+        _sfx('ember_holster', vol=0.55 if not fast else 0.35)
         self.anim = {'kind': 'holster', 't': 0.0, 'dur': 0.32 if fast else 0.55, 'item': self.current, 'burst': False}
 
     def draw(self, key=None):
@@ -288,6 +298,11 @@ class Arms(Entity):
         for s in self.sprites(self.current):
             s.set_shader_input('dissolve', 1.0)
         self.state = 'drawing'
+        _sfx('ember_draw', vol=0.6)
+        if self.current == 'lantern':
+            _sfx('lantern_ignite', vol=0.45, pan=0.3)
+        elif self.current == 'map':
+            _sfx('map_rustle', vol=0.5)
         self.anim = {'kind': 'draw', 't': 0.0, 'dur': 0.8, 'item': self.current, 'burst': False}
 
     def hide_all(self):
@@ -382,6 +397,7 @@ class Arms(Entity):
         self.inv_dir = 1
         self.inv_t = 0.0
         self.pending = None
+        _sfx('inv_open', vol=0.5)
         self.controls.controls_locked = True
         self.controls.look_locked = True
         n = len(self.items)
@@ -421,6 +437,7 @@ class Arms(Entity):
             return
         self.inv_dir = -1
         self.pending = take
+        _sfx('inv_take' if take else 'inv_close', vol=0.5)
 
     def _finish_close(self):
         self.inventory_open = False
@@ -557,14 +574,17 @@ class Arms(Entity):
                 return
             if key in ('a', 'left arrow', 'scroll up'):
                 self.sel_target -= 1
+                _sfx('inv_tick', vol=0.45, pitch=random.uniform(0.95, 1.05))
             elif key in ('d', 'right arrow', 'scroll down'):
                 self.sel_target += 1
+                _sfx('inv_tick', vol=0.45, pitch=random.uniform(0.95, 1.05))
             elif key in ('e', 'enter', 'left mouse down'):
                 it = self.ring[int(round(self.sel)) % len(self.ring)].item
                 if it.equippable:
                     self.close_inventory(take=it.key)
                 else:
                     self.shake = 1.0
+                    _sfx('inv_nope', vol=0.5)
                     self.inv_desc.text = 'It is far too hot to hold.'
                     self.desc_reveal = 0
             elif key == 'tab':
@@ -600,8 +620,9 @@ class Arms(Entity):
 
         scene.fog_density += (self.fog_target - scene.fog_density) * min(1.0, dt * 2)
 
-        # lantern: floats where the sigil holds it, with inertia - it lags when you turn or
-        # strafe, dips and swings as you walk, and settles into a slow hover when you stand still
+        # lantern: the handle is held almost still by the sigil, close to the eye; the body
+        # hangs from it and swings like a real pendulum - sideways when you turn or strafe,
+        # fore and aft when you speed up or stop, nudged by every footstep
         lan_on = self.lantern_rig.enabled
         if lan_on:
             self.lan_t += dt
@@ -610,31 +631,51 @@ class Arms(Entity):
                 self.lan_i = (self.lan_i + 1) % len(self.lantern_frames)
                 self.lantern.model.setTexture(self.lantern_frames[self.lan_i], 1)
             tt = time.time()
-            fwd = (held_keys['w'] or held_keys['up arrow']) - (held_keys['s'] or held_keys['down arrow'])
-            strafe = (held_keys['d'] or held_keys['right arrow']) - (held_keys['a'] or held_keys['left arrow'])
-            walking = bool(fwd or strafe) and not self.controls.controls_locked
-            sprint = 1.6 if getattr(self.player, 'sprinting', False) else 1.0
-            mx, my = mouse.velocity[0], mouse.velocity[1]
-            tx = -mx * 9 - strafe * 0.07 * sprint
-            ty = -my * 6 - fwd * 0.03 * sprint
-            if walking:
-                tx += math.cos(tt * 4.6 * sprint) * 0.02
-                ty += -abs(math.sin(tt * 4.6 * sprint)) * 0.035
-            else:
-                ty += math.sin(tt * 1.4) * 0.014           # levitating hover
-                tx += math.sin(tt * 0.9) * 0.006
-            for _ in range(3):                               # spring toward where inertia wants it
-                h = dt / 3
-                ax = (tx - self.lan_off.x) * 55 - self.lan_offv.x * 8
-                ay = (ty - self.lan_off.y) * 55 - self.lan_offv.y * 8
+            # how the body (and so the handle) is accelerating, seen from the camera
+            pos = Vec3(self.player.x, 0, self.player.z)
+            prev = getattr(self, '_lan_prev_pos', pos)
+            self._lan_prev_pos = pos
+            vel = (pos - prev) / max(dt, 1e-4)
+            r, f = camera.right, camera.forward
+            v_lat = vel.x * r.x + vel.z * r.z
+            v_fwd = vel.x * f.x + vel.z * f.z
+            pv = getattr(self, '_lan_prev_v', (v_lat, v_fwd))
+            self._lan_prev_v = (v_lat, v_fwd)
+            a_lat = (v_lat - pv[0]) / max(dt, 1e-4)
+            a_fwd = (v_fwd - pv[1]) / max(dt, 1e-4)
+            yaw_rate = mouse.velocity[0] / max(dt, 1e-4)
+            pitch_rate = mouse.velocity[1] / max(dt, 1e-4)
+            # the handle drifts only a little (the sigil holds it), with a slow hover
+            tx = -mouse.velocity[0] * 2.5 + math.sin(tt * 0.9) * 0.004
+            ty = -mouse.velocity[1] * 2.0 + math.sin(tt * 1.4) * 0.008
+            sub = 4
+            h = dt / sub
+            for _ in range(sub):
+                ax = (tx - self.lan_off.x) * 120 - self.lan_offv.x * 16
+                ay = (ty - self.lan_off.y) * 120 - self.lan_offv.y * 16
                 self.lan_offv = Vec2(self.lan_offv.x + ax * h, self.lan_offv.y + ay * h)
                 self.lan_off = Vec2(self.lan_off.x + self.lan_offv.x * h, self.lan_off.y + self.lan_offv.y * h)
-                # it hangs from its handle, so sideways acceleration swings it like a pendulum
-                self.lan_vel += (-self.lan_ang * 38 - self.lan_vel * 3.2 - ax * 9) * h
+                # sideways swing (degrees): gravity pulls it back, inertia flings it out
+                self.lan_vel += (-self.lan_ang * 30 - self.lan_vel * 1.6
+                                 + a_lat * 2.2 + yaw_rate * 30 - ax * 40) * h
                 self.lan_ang += self.lan_vel * h
-            self.lan_ang = max(-40, min(40, self.lan_ang))
+                # fore / aft swing
+                self.lan_fvel += (-self.lan_fang * 30 - self.lan_fvel * 1.8
+                                  - a_fwd * 2.4 + pitch_rate * 18) * h
+                self.lan_fang += self.lan_fvel * h
+            self.lan_ang = max(-55, min(55, self.lan_ang))
+            self.lan_fang = max(-35, min(35, self.lan_fang))
             self.lan_pivot.position = self.lan_home + Vec3(self.lan_off.x, self.lan_off.y, 0)
             self.lan_pivot.rotation_z = self.lan_ang
+            self.lan_pivot.rotation_x = self.lan_fang
+            # a creak from the handle when the swing turns hard
+            sgn = 1 if self.lan_vel > 0 else -1
+            if sgn != getattr(self, '_lan_sgn', sgn) and abs(self.lan_ang) > 9 and \
+                    tt - getattr(self, '_creak_t', 0) > 0.45:
+                self._creak_t = tt
+                _sfx('lantern_creak_' + str(random.randrange(2)), vol=min(0.5, abs(self.lan_ang) / 40), pan=0.4)
+            self._lan_sgn = sgn
+
         # a thread of embers from the palm sigil to the lantern's handle
         show_thread = lan_on and self.state == 'drawn' and not self.inventory_open
         if show_thread:
@@ -666,7 +707,10 @@ class Arms(Entity):
                 self._refresh_map()
             want = 1.0 if (held_keys['right mouse'] or held_keys['left shift']) and self.state == 'drawn' \
                 and not self.inventory_open else 0.0
+            before = self.map_read
             self.map_read += (want - self.map_read) * min(1.0, dt * 7)
+            if (before < 0.5) != (self.map_read < 0.5):
+                _sfx('map_rustle', vol=0.4, pitch=random.uniform(0.95, 1.1))
             r = self.map_read
             e = r * r * (3 - 2 * r)
             walk = held_keys['w'] or held_keys['a'] or held_keys['s'] or held_keys['d']

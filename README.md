@@ -25,7 +25,7 @@ python main.py
 
 | Key | Action |
 |-----|--------|
-| WASD | Move |
+| WASD / arrow keys | Move (double-tap W or Up and hold to sprint) |
 | Mouse | Look |
 | RMB / Left Shift | Pull bow (aim) |
 | E | Interact (light the brazier) |
@@ -118,6 +118,19 @@ pixel by `tools/draw_stage1_sprites.py` (Pillow only). Edit the palette or a see
 
 ```bash
 python tools/draw_stage1_sprites.py --sheet contact_sheet.png
+```
+
+### Sound
+
+Every sound is synthesised by `tools/make_sounds.py` (numpy only) into `assets/sfx/`:
+wind, drone and surf ambience, fire, footsteps on ash / pier boards / flagstones, the
+Doomstring's creak and captured scream, the Lantern Stones' bell, the Gloomers' growl,
+chitter and death, the heartbeat when one hunts you, and the ember / stone / paper sounds
+of the hands and inventory. `sound.py` plays them with distance falloff and stereo pan.
+
+```bash
+python tools/make_sounds.py        # regenerate all sounds
+DITHER_MUTE=1 python main.py       # run silently
 ```
 
 ## Adding Your Own Assets
