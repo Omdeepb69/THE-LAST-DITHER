@@ -19,7 +19,7 @@ from PIL import Image
 from ursina import (Entity, Shader, Vec2, Vec3, Texture, camera, color, destroy, held_keys,
                     load_texture, mouse, scene, time, window)
 
-from pixel_ui import PixelText, PixelImage, build_hint, build_vignette, ui_scale
+from pixel_ui import PixelText, PixelImage, build_hint, build_vignette, build_tab, ui_scale
 
 # ── shader: sprites burn away pixel-block by pixel-block, with an ember rim ──────────────
 DISSOLVE = Shader(name='dither_dissolve', language=Shader.GLSL, vertex='''#version 140
@@ -191,15 +191,21 @@ class Arms(Entity):
                             scale=(4, 2), z=0.6, enabled=False)
         self.vignette = PixelImage(build_vignette(320, 180, 0.9), px_scale=window.size[1] / 180,
                                    z=0.5, enabled=False)
-        # soft ember glow behind the ring of items (ordered-dither halo, no blending needed)
-        self.halo = Entity(parent=camera, model='quad', unlit=True, enabled=False,
-                           texture=Texture(_halo_image()))
-        self.halo.texture.filtering = None
-        self.halo.setBin('fixed', 58)
-        self.halo.setDepthTest(False)
-        self.halo.setDepthWrite(False)
+        # the selected item is framed by the black sun itself, slowly turning behind it
+        ecl, _ = cropped(_folder_pngs('assets/eclipse'))
+        self.corona_frames = raw_frames(ecl)
+        self.corona = Entity(parent=camera, model='quad', unlit=True, enabled=False,
+                             texture=ecl[0] if ecl else None, color=color.rgb32(235, 228, 214))
+        self._prep(self.corona, bin_order=59)
+        if ecl:
+            self.corona.set_shader_input('tex_px', Vec2(ecl[0]._texture.getXSize(), ecl[0]._texture.getYSize()))
+        self.medal_tex = load_texture('assets/items/medallion.png')
+        # the orbit: a ring of ember points the medallions travel along
+        self.track = [self._dot(57) for _ in range(56)]
+        # a thread of embers rising from the palm sigil to what you are choosing
+        self.thread = [self._dot(61) for _ in range(18)]
+        self.plaque = PixelImage(z=-1, enabled=False)
         self.vignette.scale_x = max(self.vignette.scale_x, window.aspect_ratio + 0.05)
-        self.inv_name = PixelText('', style='ember', y=0.4, z=-1, enabled=False)
         self.inv_desc = PixelText('', style='bone', y=0.35, z=-1, enabled=False)
         self.inv_hint = PixelImage(build_hint([('A', 'turn'), ('D', 'turn'), ('E', 'take in hand'), ('TAB', 'close')]),
                                    y=-0.44, z=-1, enabled=False)
@@ -207,6 +213,14 @@ class Arms(Entity):
         self.desc_reveal = 0.0
 
     # ── helpers ───────────────────────────────────────────────────────────────────────────
+    def _dot(self, bin_order):
+        d = Entity(parent=camera, model='quad', unlit=True, enabled=False, scale=0.01,
+                   color=color.rgb32(214, 92, 34))
+        d.setBin('fixed', bin_order)
+        d.setDepthTest(False)
+        d.setDepthWrite(False)
+        return d
+
     def _prep(self, e, bin_order=55):
         e.shader = DISSOLVE
         e.set_shader_input('dissolve', 0.0)
@@ -372,25 +386,30 @@ class Arms(Entity):
             destroy(e)
         self.ring = []
         for it in self.items:
-            e = Entity(parent=camera, model='quad', unlit=True, texture=it.icon, scale=0.3)
+            plate = Entity(parent=camera, model='quad', unlit=True, texture=self.medal_tex, scale=0.3)
+            self._prep(plate, bin_order=62)
+            icon = Entity(parent=plate, model='quad', unlit=True, scale=0.6, z=-0.01)
             if it.icon_paths:
                 tex, _ = cropped(it.icon_paths)
-                e.texture = tex[0]
-                e.icon_frames = raw_frames(tex) if len(tex) > 1 else None
-                e.set_shader_input('tex_px', Vec2(tex[0]._texture.getXSize(), tex[0]._texture.getYSize()))
+                icon.texture = tex[0]
+                plate.icon_frames = raw_frames(tex) if len(tex) > 1 else None
+                self._prep(icon, bin_order=63)
+                icon.set_shader_input('tex_px', Vec2(tex[0]._texture.getXSize(), tex[0]._texture.getYSize()))
             else:
-                e.icon_frames = None
-            self._prep(e, bin_order=62)
-            e.item = it
-            e.ft, e.fi = 0.0, 0
-            self.ring.append(e)
+                plate.icon_frames = None
+                self._prep(icon, bin_order=63)
+            plate.icon = icon
+            plate.item = it
+            plate.ft, plate.fi = 0.0, 0
+            self.ring.append(plate)
         self.vignette.enabled = True
         self.scrim.enabled = True
-        self.halo.enabled = True
-        for t in (self.inv_name, self.inv_desc, self.inv_hint):
+        self.corona.enabled = True
+        for d in self.track + self.thread:
+            d.enabled = True
+        for t in (self.inv_desc, self.inv_hint, self.plaque):
             t.enabled = True
         self.shown_sel = None
-        ember_burst(Vec3(0, -0.4, 1.0), 10, (0.15, 0.1))
 
     def close_inventory(self, take=None):
         if not self.inventory_open or self.inv_dir == -1:
@@ -405,9 +424,12 @@ class Arms(Entity):
         self.ring = []
         self.vignette.enabled = False
         self.scrim.enabled = False
-        self.halo.enabled = False
-        for t in (self.inv_name, self.inv_desc, self.inv_hint):
+        self.corona.enabled = False
+        for d in self.track + self.thread:
+            d.enabled = False
+        for t in (self.inv_desc, self.inv_hint, self.plaque):
             t.enabled = False
+        self.hand.set_shader_input('glow', 0.0)
         self.controls.controls_locked = False
         self.controls.look_locked = False
         if self.pending:
@@ -432,61 +454,112 @@ class Arms(Entity):
             self.mote_t = 0.0
             EmberMote(palm + Vec3(random.uniform(-0.04, 0.04), 0.02, -0.05))
 
+        # the hand warms while it holds its memories
+        self.hand.set_shader_input('glow', (0.18 + 0.07 * math.sin(self.inv_t * 3.1)) * p)
+
         # ring spring
         k, c = 90.0, 13.0
-        self.sel_vel += ((self.sel_target - self.sel) * k - self.sel_vel * c) * dt
-        self.sel += self.sel_vel * dt
+        for _ in range(4):                      # small fixed sub-steps: stable even through a hitch
+            h = dt / 4
+            self.sel_vel += ((self.sel_target - self.sel) * k - self.sel_vel * c) * h
+            self.sel += self.sel_vel * h
         n = len(self.ring)
-        centre = palm + Vec3(0.22, 0.42, 0.35)
         ep = ease_out(p)
+        centre = palm + Vec3(0.3, 0.38, 0.45)
         ctr = palm + (centre - palm) * ep
+        rx, rz, tilt = 0.4 * ep, 0.3 * ep, 0.075 * ep
         spin = (1 - ep) * -math.pi * 1.5
         self.shake = max(0.0, self.shake - dt * 3)
         sel_i = int(round(self.sel)) % n
+
+        def on_ring(th, lift=0.0):
+            return ctr + Vec3(math.sin(th) * rx, -math.cos(th) * tilt + lift, -math.cos(th) * rz)
+
         order = []
+        sel_plate = None
         for i, e in enumerate(self.ring):
             th = (i - self.sel) * 2 * math.pi / n + spin
             front = (math.cos(th) + 1) / 2
-            x = math.sin(th) * 0.42 * ep
-            z = ctr.z - math.cos(th) * 0.28 * ep
-            y = ctr.y + math.cos(th) * 0.02 * ep
             is_sel = i == sel_i
+            pos = on_ring(th)
             if is_sel:
-                y += math.sin(self.inv_t * 2.6) * 0.012
-                x += math.sin(self.inv_t * 40) * 0.02 * self.shake
-            e.position = Vec3(x, y, z)
-            e.rotation_z = math.sin(self.inv_t * 1.3 + i) * 4 + (math.degrees(math.sin(th)) * 0.12)
-            e.scale = (0.17 + 0.25 * front) * (0.4 + 0.6 * ep)
-            v = int(70 + 185 * front ** 1.5)
+                pos += Vec3(math.sin(self.inv_t * 40) * 0.02 * self.shake, math.sin(self.inv_t * 2.6) * 0.01, 0)
+                sel_plate = e
+            e.position = pos
+            e.rotation_z = math.sin(self.inv_t * 1.3 + i) * 3
+            e.icon.rotation_z = math.sin(self.inv_t * 1.7 + i * 2) * 4
+            e.scale = (0.16 + 0.21 * front) * (0.4 + 0.6 * ep)
+            v = int(110 + 145 * front ** 1.5)
             e.color = color.rgb32(v, v, v)
-            e.set_shader_input('dissolve', 1 - clamp01(p * 1.4 - i * 0.08))
-            e.set_shader_input('glow', 0.35 + 0.15 * math.sin(self.inv_t * 4) if is_sel and p > 0.9 else 0.0)
+            e.icon.color = color.rgb32(v, v, v)
+            appear = 1 - clamp01(p * 1.4 - i * 0.08)
+            ghost = 0.28 * (1 - front) ** 1.5             # the far side of the ring is half-forgotten
+            for part in (e, e.icon):
+                part.set_shader_input('dissolve', max(appear, ghost))
+            e.set_shader_input('glow', (0.12 + 0.08 * math.sin(self.inv_t * 4)) if is_sel and p > 0.9 else 0.0)
             order.append((front, e))
             if e.icon_frames:
                 e.ft += dt
                 if e.ft > 1 / 8:
                     e.ft = 0
                     e.fi = (e.fi + 1) % len(e.icon_frames)
-                    e.model.setTexture(e.icon_frames[e.fi], 1)
+                    e.icon.model.setTexture(e.icon_frames[e.fi], 1)
         for rank, (_, e) in enumerate(sorted(order, key=lambda o: o[0])):
-            e.setBin('fixed', 62 + rank)
+            e.setBin('fixed', 62 + rank * 2)
+            e.icon.setBin('fixed', 63 + rank * 2)
 
-        # name + description: dither in whenever the front item changes
+        # eclipse corona behind the chosen item
+        if sel_plate is not None:
+            self.corona.position = sel_plate.position + Vec3(0, 0, 0.02)
+            self.corona.scale = sel_plate.scale_x * (1.75 + 0.05 * math.sin(self.inv_t * 2))
+            self.corona.rotation_z += dt * 8
+            self.corona.set_shader_input('dissolve', 1 - clamp01((p - 0.35) / 0.65))
+            cf = int(self.inv_t * 10) % max(1, len(self.corona_frames))
+            if self.corona_frames:
+                self.corona.model.setTexture(self.corona_frames[cf], 1)
+
+        # the orbit: ember points, bright in front, sinking to cinders behind
+        m = len(self.track)
+        for k_, d in enumerate(self.track):
+            th = k_ / m * 2 * math.pi - self.sel * 2 * math.pi / n + spin
+            front = (math.cos(th) + 1) / 2
+            d.position = on_ring(th)
+            flick = (k_ + int(self.inv_t * 6)) % 3 == 0
+            d.scale = (0.006 + 0.007 * front) * ep * (1.3 if flick else 1.0)
+            c_ = (lambda t: (int(70 + 185 * t), int(12 + 100 * t), int(6 + 34 * t)))(front * (1.0 if flick else 0.75))
+            d.color = color.rgb32(*c_)
+            d.visible = p > 0.15
+
+        # a thread of embers flowing up from the palm sigil to the chosen medallion
+        if sel_plate is not None:
+            top = sel_plate.position - Vec3(0, sel_plate.scale_y * 0.45, 0)
+            L = len(self.thread)
+            for k_, d in enumerate(self.thread):
+                t = (k_ / L + self.inv_t * 0.55) % 1.0
+                pos = palm + (top - palm) * t
+                pos += Vec3(math.sin(t * math.pi * 2 + self.inv_t * 3) * 0.025 * math.sin(t * math.pi), 0, 0)
+                d.position = pos
+                d.scale = (0.006 + 0.006 * math.sin(t * math.pi)) * ep
+                g_ = math.sin(t * math.pi)
+                d.color = color.rgb32(int(150 + 105 * g_), int(40 + 150 * g_ * g_), int(12 + 80 * g_ ** 3))
+                d.visible = p > 0.5
+
+        # name plaque + description, hovering just above the ring
         if sel_i != self.shown_sel:
             self.shown_sel = sel_i
             it = self.ring[sel_i].item
-            self.inv_name.text = it.name
+            self.plaque.set_image(build_tab(it.name))
             self.inv_desc.text = it.desc + ('' if it.equippable else '  (key item)')
             self.desc_reveal = 0.0
         self.desc_reveal += dt * 45
-        self.inv_name.reveal = min(len(self.inv_name.text), self.desc_reveal)
         self.inv_desc.reveal = min(len(self.inv_desc.text), self.desc_reveal * 1.4)
+        ux, uy = _to_ui(ctr + Vec3(0, rx * 0.0 + 0.27 * ep, 0))
+        self.plaque.position = (ux, uy + 0.05)
+        self.inv_desc.position = (ux, uy)
         a = clamp01(p * 1.5)
-        for t in (self.inv_name, self.inv_desc, self.inv_hint):
+        for t in (self.plaque, self.inv_desc, self.inv_hint):
             t.alpha = a
         self.scrim.alpha = 0.22 * ep
-        self.halo.position = ctr + Vec3(0, 0.0, 0.3)
-        self.halo.scale = (0.85 + 0.04 * math.sin(self.inv_t * 2.2)) * ep + 0.01
 
     # ── per frame ────────────────────────────────────────────────────────────────────────
     def input(self, key):
@@ -565,20 +638,14 @@ _cache = {}
 _crop_cache = {}
 
 
-def _halo_image(size=96):
-    """Warm, dithered glow: dense ember near the middle thinning to nothing at the rim."""
-    img = Image.new('RGBA', (size, size), (0, 0, 0, 0))
-    px = img.load()
-    B = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
-    c = size / 2
-    for y in range(size):
-        for x in range(size):
-            d = math.hypot(x - c + 0.5, y - c + 0.5) / c
-            if d >= 1:
-                continue
-            if (B[y % 4][x % 4] + 0.5) / 16 < (1 - d) ** 1.8 * 0.55:
-                px[x, y] = (150, 40, 12, 255) if d > 0.45 else (214, 92, 34, 255)
-    return img
+def _to_ui(cam_point):
+    """Camera-space point -> camera.ui coordinates (for UI that follows something in 3D)."""
+    from direct.showbase.ShowBaseGlobal import base
+    from panda3d.core import Point2, Point3
+    p3 = base.cam.getRelativePoint(camera, Point3(*cam_point))
+    p2 = Point2()
+    base.camLens.project(p3, p2)
+    return p2.x * window.aspect_ratio / 2, p2.y / 2
 
 
 def cropped(paths):

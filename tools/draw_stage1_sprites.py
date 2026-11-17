@@ -1474,6 +1474,43 @@ def draw_wet_sand():
     return cv
 
 
+def draw_medallion(seed=91):
+    """Carved bone-stone medallion an inventory item rests on: rune-notched rim,
+    a recessed pale face (so dark items like the bow still read), cracks and a vine."""
+    cv = Canvas(144, 144)
+    r = random.Random(seed)
+    m, d = mask_canvas(144, 144)
+    c, R = 72, 62
+    d.ellipse([c - R, c - R, c + R, c + R], fill=255)
+    chip(m, r, 5, (2, 5))
+    paint_mask(cv, m, BONE, seed, vgrad=0.2)
+    mask_outline(cv, m)
+    mp = m.load()
+    face = (196, 191, 182)
+    for y in range(144):                                   # recessed face
+        for x in range(144):
+            dd = math.hypot(x - c, y - c)
+            if dd < R - 13 and mp[x, y]:
+                v = 0.7 - (x - c + y - c) / (4 * R) + (bayer(x, y) - 0.5) * 0.12
+                cv.set(x, y, flat_pick([G4, (170, 167, 162), face, (214, 209, 200)], v, x, y))
+    for a in range(0, 360, 2):                              # carved rings
+        t = math.radians(a)
+        for rr, col in ((R - 13, K), (R - 12, G3), (R - 4, G3)):
+            cv.set(int(round(c + math.cos(t) * rr)), int(round(c + math.sin(t) * rr)), col)
+    for k in range(12):                                     # rune notches on the rim
+        t = k / 12 * 2 * math.pi + 0.13
+        x0, y0 = c + math.cos(t) * (R - 10), c + math.sin(t) * (R - 10)
+        x1, y1 = c + math.cos(t) * (R - 5), c + math.sin(t) * (R - 5)
+        cv.line(int(x0), int(y0), int(x1), int(y1), K)
+        if k % 3 == 0:
+            cv.set(int(x1), int(y1) - 1, EMB1)
+    crack(cv, m, c + 30, c - 50, 22, r)
+    crack(cv, m, c - 40, c + 20, 12, r)
+    lichen(cv, m, r, 10)
+    vine(cv, c - 40, c + 48, -math.pi / 4, 26, r, leaf=0.15)
+    return cv
+
+
 # ═════════════════════════════════════════════════════════════════════════════════════════
 def main():
     for i in range(3):
@@ -1551,6 +1588,8 @@ def main():
     for i, cv in enumerate(draw_swash()):
         save(cv, 'ocean', 'swash', f'{i}.png')
     save(draw_wet_sand(), 'ocean', 'wet_sand.png')
+
+    save(draw_medallion(), 'items', 'medallion.png')
 
     print(f'wrote {len(WRITTEN)} files')
     if '--sheet' in sys.argv:
