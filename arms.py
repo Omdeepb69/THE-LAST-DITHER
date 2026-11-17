@@ -37,24 +37,27 @@ uniform vec4 p3d_ColorScale;
 uniform float dissolve;
 uniform float glow;
 uniform vec2 tex_px;
+uniform vec3 edge_hot;
+uniform vec3 edge_cold;
 in vec2 uv;
 out vec4 fragColor;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main() {
     vec4 c = texture(p3d_Texture0, uv);
     if (c.a < 0.5) discard;
-    c *= p3d_ColorScale;
+    c.rgb *= min(p3d_ColorScale.rgb, vec3(1.0));     // old 0-255 style colours must not blow out to white
     vec2 cell = floor(uv * tex_px / 2.0);
     float n = hash(cell) * 0.65 + uv.y * 0.35;          // tops go first, like ash lifting off
     float t = dissolve * 1.3 - 0.15;
     if (n < t) discard;
     float e = (n - t) / 0.07;
-    if (e < 1.0) c.rgb = mix(vec3(1.0, 0.86, 0.52), vec3(0.92, 0.36, 0.1), e);
+    if (e < 1.0) c.rgb = mix(edge_hot, edge_cold, e);
     c.rgb = mix(c.rgb, c.rgb * vec3(1.3, 0.85, 0.6) + vec3(0.1, 0.03, 0.0), glow);
     c.a = 1.0;
     fragColor = c;
 }
-''', default_input={'dissolve': 0.0, 'glow': 0.0, 'tex_px': Vec2(144, 144)})
+''', default_input={'dissolve': 0.0, 'glow': 0.0, 'tex_px': Vec2(144, 144),
+                   'edge_hot': Vec3(1.0, 0.86, 0.52), 'edge_cold': Vec3(0.92, 0.36, 0.1)})
 
 
 def ease_out_back(t, s=1.70158):
@@ -142,28 +145,25 @@ class Arms(Entity):
         self.hand.parent = self.hand_rig
         for e in (self.bow, self.hand):
             e.shader = DISSOLVE
+            e.set_shader_input('edge_hot', Vec3(1.0, 0.86, 0.52))
+            e.set_shader_input('edge_cold', Vec3(0.92, 0.36, 0.1))
             e.set_shader_input('dissolve', 0.0)
             e.set_shader_input('glow', 0.0)
             e.set_shader_input('tex_px', Vec2(144, 144))
 
         # held lantern
-        # a right hand grips the bail handle; the lantern swings from a pivot at the fist
+        # no hand holds it: the sigil in the left palm keeps it aloft, like it does the bow
         self.lantern_rig = Entity(parent=camera, enabled=False)
-        # fist at canvas px (37, 32); the handle leaves the fist at px (36.5, 60)
-        HAND_S = 0.62
-        FIST = Vec3(0.56, 0.04, 1.05)
-        HAND_POS = FIST - Vec3((37 - 72) / 144 * HAND_S, (72 - 32) / 144 * HAND_S, 0)
-        self.rhand = Entity(parent=self.lantern_rig, model='quad', unlit=True, scale=HAND_S,
-                            position=HAND_POS, texture=load_texture('assets/items/right_hand_grip.png'))
-        self._prep(self.rhand, bin_order=56)
-        self.lan_pivot = Entity(parent=self.lantern_rig,
-                                position=HAND_POS + Vec3((36.5 - 72) / 144 * HAND_S, (72 - 60) / 144 * HAND_S, 0.005))
-        self.lan_base = (HAND_POS, self.lan_pivot.position)
-        self.lantern = Entity(parent=self.lan_pivot, model='quad', unlit=True, scale=0.95, origin=(0, 0.48))
+        self.lan_home = Vec3(0.3, 0.02, 1.05)
+        self.lan_pivot = Entity(parent=self.lantern_rig, position=self.lan_home)
+        self.lantern = Entity(parent=self.lan_pivot, model='quad', unlit=True, scale=0.75, origin=(0, 0.42))
         self._prep(self.lantern)
         self.lantern_frames = raw_frames(_frames('assets/items/hanging_lantern'))
         self.lantern.texture = _frames('assets/items/hanging_lantern')[0]
         self.lan_ang = self.lan_vel = 0.0
+        self.lan_off = Vec2(0, 0)
+        self.lan_offv = Vec2(0, 0)
+        self.lan_thread = [self._dot(54) for _ in range(14)]
         self.lan_t, self.lan_i = 0.0, 0
 
         # held map
@@ -204,17 +204,8 @@ class Arms(Entity):
                             scale=(4, 2), z=0.6, enabled=False)
         self.vignette = PixelImage(build_vignette(320, 180, 0.9), px_scale=window.size[1] / 180,
                                    z=0.5, enabled=False)
-        # the selected item is framed by the black sun itself, slowly turning behind it
-        ecl, _ = cropped(_folder_pngs('assets/eclipse'))
-        self.corona_frames = raw_frames(ecl)
-        self.corona = Entity(parent=camera, model='quad', unlit=True, enabled=False,
-                             texture=ecl[0] if ecl else None, color=color.rgb32(235, 228, 214))
-        self._prep(self.corona, bin_order=59)
-        if ecl:
-            self.corona.set_shader_input('tex_px', Vec2(ecl[0]._texture.getXSize(), ecl[0]._texture.getYSize()))
         self.medal_tex = load_texture('assets/items/medallion.png')
-        # the orbit: a ring of ember points the medallions travel along
-        self.track = [self._dot(57) for _ in range(56)]
+        self.desc_panel = PixelImage(z=0.05, enabled=False)
         # a thread of embers rising from the palm sigil to what you are choosing
         self.thread = [self._dot(61) for _ in range(18)]
         self.plaque = PixelImage(z=-1, enabled=False)
@@ -236,6 +227,8 @@ class Arms(Entity):
 
     def _prep(self, e, bin_order=55):
         e.shader = DISSOLVE
+        e.set_shader_input('edge_hot', Vec3(1.0, 0.86, 0.52))
+        e.set_shader_input('edge_cold', Vec3(0.92, 0.36, 0.1))
         e.set_shader_input('dissolve', 0.0)
         e.set_shader_input('glow', 0.0)
         e.set_shader_input('tex_px', Vec2(144, 144))
@@ -258,7 +251,7 @@ class Arms(Entity):
         return {'doomstring': self.bow_rig, 'lantern': self.lantern_rig, 'map': self.map_rig}[key]
 
     def sprites(self, key):
-        return {'doomstring': [self.bow], 'lantern': [self.lantern, self.rhand], 'map': [self.map]}[key]
+        return {'doomstring': [self.bow], 'lantern': [self.lantern], 'map': [self.map]}[key]
 
     def bow_ready(self):
         return self.current == 'doomstring' and self.state == 'drawn' and not self.inventory_open
@@ -417,10 +410,9 @@ class Arms(Entity):
             self.ring.append(plate)
         self.vignette.enabled = True
         self.scrim.enabled = True
-        self.corona.enabled = True
-        for d in self.track + self.thread:
+        for d in self.thread:
             d.enabled = True
-        for t in (self.inv_desc, self.inv_hint, self.plaque):
+        for t in (self.inv_desc, self.inv_hint, self.plaque, self.desc_panel):
             t.enabled = True
         self.shown_sel = None
 
@@ -437,10 +429,9 @@ class Arms(Entity):
         self.ring = []
         self.vignette.enabled = False
         self.scrim.enabled = False
-        self.corona.enabled = False
-        for d in self.track + self.thread:
+        for d in self.thread:
             d.enabled = False
-        for t in (self.inv_desc, self.inv_hint, self.plaque):
+        for t in (self.inv_desc, self.inv_hint, self.plaque, self.desc_panel):
             t.enabled = False
         self.hand.set_shader_input('glow', 0.0)
         self.controls.controls_locked = False
@@ -480,7 +471,7 @@ class Arms(Entity):
         ep = ease_out(p)
         centre = palm + Vec3(0.3, 0.38, 0.45)
         ctr = palm + (centre - palm) * ep
-        rx, rz, tilt = 0.4 * ep, 0.3 * ep, 0.075 * ep
+        rx, rz, tilt = 0.44 * ep, 0.3 * ep, 0.05 * ep
         spin = (1 - ep) * -math.pi * 1.5
         self.shake = max(0.0, self.shake - dt * 3)
         sel_i = int(round(self.sel)) % n
@@ -499,16 +490,17 @@ class Arms(Entity):
                 pos += Vec3(math.sin(self.inv_t * 40) * 0.02 * self.shake, math.sin(self.inv_t * 2.6) * 0.01, 0)
                 sel_plate = e
             e.position = pos
-            e.rotation_z = math.sin(self.inv_t * 1.3 + i) * 3
-            e.icon.rotation_z = math.sin(self.inv_t * 1.7 + i * 2) * 4
-            e.scale = (0.16 + 0.21 * front) * (0.4 + 0.6 * ep)
-            v = int(110 + 145 * front ** 1.5)
+            e.rotation_z = math.sin(self.inv_t * 1.3 + i) * 2
+            # the chosen medallion slowly turns in the air, catching the light
+            e.rotation_y = math.sin(self.inv_t * 1.6) * 28 if is_sel else math.degrees(math.sin(th)) * 0.35
+            e.icon.rotation_z = math.sin(self.inv_t * 1.7 + i * 2) * 3
+            e.scale = (0.13 + 0.24 * front ** 1.3) * (0.4 + 0.6 * ep)
+            v = int(70 + 185 * front ** 2)
             e.color = color.rgb32(v, v, v)
             e.icon.color = color.rgb32(v, v, v)
             appear = 1 - clamp01(p * 1.4 - i * 0.08)
-            ghost = 0.28 * (1 - front) ** 1.5             # the far side of the ring is half-forgotten
             for part in (e, e.icon):
-                part.set_shader_input('dissolve', max(appear, ghost))
+                part.set_shader_input('dissolve', appear)
             e.set_shader_input('glow', (0.12 + 0.08 * math.sin(self.inv_t * 4)) if is_sel and p > 0.9 else 0.0)
             order.append((front, e))
             if e.icon_frames:
@@ -520,28 +512,6 @@ class Arms(Entity):
         for rank, (_, e) in enumerate(sorted(order, key=lambda o: o[0])):
             e.setBin('fixed', 62 + rank * 2)
             e.icon.setBin('fixed', 63 + rank * 2)
-
-        # eclipse corona behind the chosen item
-        if sel_plate is not None:
-            self.corona.position = sel_plate.position + Vec3(0, 0, 0.02)
-            self.corona.scale = sel_plate.scale_x * (1.75 + 0.05 * math.sin(self.inv_t * 2))
-            self.corona.rotation_z += dt * 8
-            self.corona.set_shader_input('dissolve', 1 - clamp01((p - 0.35) / 0.65))
-            cf = int(self.inv_t * 10) % max(1, len(self.corona_frames))
-            if self.corona_frames:
-                self.corona.model.setTexture(self.corona_frames[cf], 1)
-
-        # the orbit: ember points, bright in front, sinking to cinders behind
-        m = len(self.track)
-        for k_, d in enumerate(self.track):
-            th = k_ / m * 2 * math.pi - self.sel * 2 * math.pi / n + spin
-            front = (math.cos(th) + 1) / 2
-            d.position = on_ring(th)
-            flick = (k_ + int(self.inv_t * 6)) % 3 == 0
-            d.scale = (0.006 + 0.007 * front) * ep * (1.3 if flick else 1.0)
-            c_ = (lambda t: (int(70 + 185 * t), int(12 + 100 * t), int(6 + 34 * t)))(front * (1.0 if flick else 0.75))
-            d.color = color.rgb32(*c_)
-            d.visible = p > 0.15
 
         # a thread of embers flowing up from the palm sigil to the chosen medallion
         if sel_plate is not None:
@@ -563,14 +533,18 @@ class Arms(Entity):
             it = self.ring[sel_i].item
             self.plaque.set_image(build_tab(it.name))
             self.inv_desc.text = it.desc + ('' if it.equippable else '  (key item)')
+            from pixel_ui import build_panel, FONT
+            self.desc_panel.set_image(build_panel(FONT.width(self.inv_desc.text.upper()) + 70, 22, seed=sel_i + 3))
             self.desc_reveal = 0.0
         self.desc_reveal += dt * 45
         self.inv_desc.reveal = min(len(self.inv_desc.text), self.desc_reveal * 1.4)
         ux, uy = _to_ui(ctr + Vec3(0, rx * 0.0 + 0.27 * ep, 0))
-        self.plaque.position = (ux, uy + 0.05)
-        self.inv_desc.position = (ux, uy)
+        k_ = ui_scale() / window.size[1]
+        self.plaque.position = (ux, uy + 0.065)
+        self.inv_desc.position = (ux + 12 * k_, uy)        # clear of the sigil on the panel
+        self.desc_panel.position = (ux, uy)
         a = clamp01(p * 1.5)
-        for t in (self.plaque, self.inv_desc, self.inv_hint):
+        for t in (self.plaque, self.inv_desc, self.inv_hint, self.desc_panel):
             t.alpha = a
         self.scrim.alpha = 0.22 * ep
 
@@ -621,29 +595,69 @@ class Arms(Entity):
             # the bow normally owns speed / FOV; when it is put away, we do
             reading = self.current == 'map' and self.state == 'drawn' and self.map_read > 0.5
             self.player.speed = 4 if reading else 8
-            target = 80 if self.inventory_open else 90
+            target = 80 if self.inventory_open else (98 if getattr(self.player, 'sprinting', False) else 90)
             camera.fov += (target - camera.fov) * min(1.0, dt * 6)
 
         scene.fog_density += (self.fog_target - scene.fog_density) * min(1.0, dt * 2)
 
-        # lantern: flicker + pendulum swing driven by turning and walking
-        if self.lantern_rig.enabled:
+        # lantern: floats where the sigil holds it, with inertia - it lags when you turn or
+        # strafe, dips and swings as you walk, and settles into a slow hover when you stand still
+        lan_on = self.lantern_rig.enabled
+        if lan_on:
             self.lan_t += dt
             if self.lan_t > 1 / 10 and self.lantern_frames:
                 self.lan_t = 0
                 self.lan_i = (self.lan_i + 1) % len(self.lantern_frames)
                 self.lantern.model.setTexture(self.lantern_frames[self.lan_i], 1)
-            walk = held_keys['w'] or held_keys['a'] or held_keys['s'] or held_keys['d']
             tt = time.time()
-            bob = Vec3(math.cos(tt * 4.5) * 0.008, abs(math.sin(tt * 4.5)) * -0.018, 0) if walk else \
-                Vec3(0, math.sin(tt * 1.6) * 0.005, 0)
-            self.rhand.position = self.lan_base[0] + bob
-            self.lan_pivot.position = self.lan_base[1] + bob
-            push = mouse.velocity[0] * 900 + (math.sin(tt * 9) * 40 if walk else 0)
-            self.lan_vel += (-self.lan_ang * 40 - self.lan_vel * 3 + push) * dt
-            self.lan_ang += self.lan_vel * dt
-            self.lan_ang = max(-35, min(35, self.lan_ang))
+            fwd = (held_keys['w'] or held_keys['up arrow']) - (held_keys['s'] or held_keys['down arrow'])
+            strafe = (held_keys['d'] or held_keys['right arrow']) - (held_keys['a'] or held_keys['left arrow'])
+            walking = bool(fwd or strafe) and not self.controls.controls_locked
+            sprint = 1.6 if getattr(self.player, 'sprinting', False) else 1.0
+            mx, my = mouse.velocity[0], mouse.velocity[1]
+            tx = -mx * 9 - strafe * 0.07 * sprint
+            ty = -my * 6 - fwd * 0.03 * sprint
+            if walking:
+                tx += math.cos(tt * 4.6 * sprint) * 0.02
+                ty += -abs(math.sin(tt * 4.6 * sprint)) * 0.035
+            else:
+                ty += math.sin(tt * 1.4) * 0.014           # levitating hover
+                tx += math.sin(tt * 0.9) * 0.006
+            for _ in range(3):                               # spring toward where inertia wants it
+                h = dt / 3
+                ax = (tx - self.lan_off.x) * 55 - self.lan_offv.x * 8
+                ay = (ty - self.lan_off.y) * 55 - self.lan_offv.y * 8
+                self.lan_offv = Vec2(self.lan_offv.x + ax * h, self.lan_offv.y + ay * h)
+                self.lan_off = Vec2(self.lan_off.x + self.lan_offv.x * h, self.lan_off.y + self.lan_offv.y * h)
+                # it hangs from its handle, so sideways acceleration swings it like a pendulum
+                self.lan_vel += (-self.lan_ang * 38 - self.lan_vel * 3.2 - ax * 9) * h
+                self.lan_ang += self.lan_vel * h
+            self.lan_ang = max(-40, min(40, self.lan_ang))
+            self.lan_pivot.position = self.lan_home + Vec3(self.lan_off.x, self.lan_off.y, 0)
             self.lan_pivot.rotation_z = self.lan_ang
+        # a thread of embers from the palm sigil to the lantern's handle
+        show_thread = lan_on and self.state == 'drawn' and not self.inventory_open
+        if show_thread:
+            from panda3d.core import Point3
+            palm = Vec3(*camera.getRelativePoint(self.hand, Point3(0.05, 0.62, 0)))
+            top = self.lan_pivot.position + Vec3(0, 0.02, -0.02)
+            self.hand.set_shader_input('glow', 0.1 + 0.05 * math.sin(time.time() * 3))
+            L = len(self.lan_thread)
+            for k_, d in enumerate(self.lan_thread):
+                t = (k_ / L + time.time() * 0.45) % 1.0
+                pos = palm + (top - palm) * t
+                pos += Vec3(0, math.sin(t * math.pi) * 0.06, 0)          # a gentle arc between them
+                pos += Vec3(math.sin(t * 9 + time.time() * 3) * 0.008, 0, 0)
+                d.position = pos
+                g_ = math.sin(t * math.pi)
+                d.scale = 0.004 + 0.005 * g_
+                d.color = color.rgb32(int(150 + 105 * g_), int(40 + 140 * g_ * g_), int(12 + 70 * g_ ** 3))
+        if show_thread != getattr(self, '_thread_on', False):
+            self._thread_on = show_thread
+            for d in self.lan_thread:
+                d.enabled = show_thread
+            if not show_thread and not self.inventory_open:
+                self.hand.set_shader_input('glow', 0.0)
 
         if self.map_rig.enabled:
             self.map_t += dt

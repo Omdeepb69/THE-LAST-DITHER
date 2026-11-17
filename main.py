@@ -76,6 +76,35 @@ class AshMote(Entity):
         self.vel.y *= 1 - dt * 0.8
         self.scale *= 1 - dt * 0.6
 
+ICHOR = [(70, 6, 22), (42, 2, 14), (12, 4, 8), (96, 12, 30)]
+
+class Ichor(Entity):
+    """A drop of a Gloomer's wine-black blood: it arcs out, splats on the ash and seeps away."""
+    def __init__(self, pos, vel, **kwargs):
+        super().__init__(model='quad', position=pos, billboard=True, unlit=True,
+                         color=color.rgb32(*random.choice(ICHOR)), scale=random.uniform(0.06, 0.15), **kwargs)
+        self.vel = vel
+        self.landed = False
+        self.life = 4.0
+    def update(self):
+        dt = min(time.dt, 1 / 20)
+        self.life -= dt
+        if not self.landed:
+            self.vel.y -= 15 * dt
+            self.position += self.vel * dt
+            g = get_mesh_height(self.x, self.z)
+            if self.y <= g + 0.04:
+                self.y = g + 0.04
+                self.landed = True
+                self.scale_x *= 1.8                   # splat
+                self.scale_y *= 0.6
+                self.life = min(self.life, random.uniform(0.8, 1.4))
+        else:
+            self.scale_x *= 1 - dt * 0.5
+            self.scale_y *= 1 - dt * 1.2
+        if self.life <= 0:
+            destroy(self)
+
 # --- 3. ANIMATED SPRITE (PASSIVE - TREES/GRASS) ---
 class AnimatedEnvSprite(Entity):
     def __init__(self, folder_path, ping_pong=False, fps=12, **kwargs):
@@ -367,7 +396,7 @@ class Gloomer(Entity):
         self.trigger_dist = 12
         upright(self)
         # combat
-        self.hp = 2                 # an awake Gloomer takes two arrows; a sleeping one dies to one
+        self.hp = 1                 # one arrow from the Doomstring is enough
         self.stun = 0.0
         self.knock = Vec3(0, 0, 0)
         self.flash = 0.0
@@ -380,63 +409,62 @@ class Gloomer(Entity):
         if self._fx_ready:
             return
         from arms import DISSOLVE
+        self.color = color.white                 # (its old 0-255 colour would read as pure white)
         self.shader = DISSOLVE
         self.set_shader_input('dissolve', 0.0)
         self.set_shader_input('glow', 0.0)
         self.set_shader_input('tex_px', Vec2(144, 144))
+        self.set_shader_input('edge_hot', Vec3(0.82, 0.12, 0.24))   # it burns at the edges in wine,
+        self.set_shader_input('edge_cold', Vec3(0.12, 0.0, 0.04))   # not in fire
         self._fx_ready = True
 
     def hit(self, direction, point):
+        """One arrow kills. The death: a hit-stop jolt, a spray of wine-black ichor,
+        convulsions, then it unravels upward into smoke until nothing is left."""
         if self.die_t is not None or not self.is_alive:
             return
         self._prep_fx()
-        sneak = self.state == 'sleep'
-        self.hp -= 2 if sneak else 1
         d = Vec3(direction.x, 0, direction.z)
         d = d.normalized() if d.length() > 1e-4 else Vec3(0, 0, 1)
-        self.knock = d * (10 if self.hp <= 0 else 7)
-        self.flash = 0.35
-        for _ in range(16):
-            AshMote(point, ember=random.random() < 0.6)
-        if self.hp <= 0:
-            # the killing blow: a gout of embers and a column of black smoke, readable from afar
-            for _ in range(26):
-                AshMote(point + Vec3(0, 0.3, 0), ember=True, big=2.4)
-            for _ in range(14):
-                AshMote(point + Vec3(random.uniform(-0.8, 0.8), 0.6, random.uniform(-0.8, 0.8)), ember=False, big=3.2)
-            self.die_t = 0.0
-            self.collider = None
-            self.mote_t = 0.0
-            story.gloomer_killed()
-        else:
-            self.stun = 0.9
-            if self.state != 'attack':          # woken in pain - and furious
-                self.change_state('attack')
+        self.knock = d * 6
+        self.die_t = 0.0
+        self.mote_t = 0.0
+        self.collider = None
+        side = Vec3(-d.z, 0, d.x)
+        for _ in range(26):                                   # ichor bursts out of the wound
+            v = d * random.uniform(1.5, 5) + side * random.uniform(-2.5, 2.5) + Vec3(0, random.uniform(2.5, 6), 0)
+            Ichor(point + Vec3(0, 0.2, 0), v)
+        story.gloomer_killed()
 
     def _dying(self, dt):
         t = self.die_t = self.die_t + dt
         ground = get_mesh_height(self.x, self.z)
-        if t < 0.3:                                 # the shot lands: recoil, squash, shudder
-            k = math.sin(t / 0.3 * math.pi)
-            self.position += self.knock * dt
-            self.knock *= max(0.0, 1 - dt * 7)
-            self.scale = (6 * (1 + 0.35 * k), 6 * (1 - 0.28 * k), 6)
-            self.x += random.uniform(-0.08, 0.08)
-        else:                                       # it slumps and burns away from the top down
-            k = min(1.0, (t - 0.3) / 1.4)
-            e = 1 - (1 - k) ** 2
-            self.scale = (6 * (1 + 0.18 * e), 6 * (1 - 0.5 * e), 6)
-            self.set_shader_input('dissolve', e)
+        frames = self.anim_frames.get('attack') or []
+        if t < 0.1:                                           # hit-stop: the jolt of the arrow landing
+            self.scale = (6 * 1.12, 6 * 0.86, 6)
+        elif t < 0.6:                                         # convulsing, thrown back by the shot
+            k = (t - 0.1) / 0.5
+            self.position += self.knock * dt * (1 - k)
+            w = math.sin(t * 55) * (1 - k) * 0.22
+            self.scale = (6 * (1 + w), 6 * (1 - w), 6)
+            self.x += random.uniform(-0.1, 0.1) * (1 - k)
+            if frames:                                        # it thrashes through its attack frames
+                self.texture = frames[int(t * 30) % len(frames)]
+            if random.random() < 0.35:
+                Ichor(Vec3(self.x, ground + 0.6, self.z),
+                      Vec3(random.uniform(-2, 2), random.uniform(2, 4), random.uniform(-2, 2)))
+        else:                                                 # it unravels upward into the dark
+            k = min(1.0, (t - 0.6) / 1.2)
+            e = k * k * (3 - 2 * k)
+            self.scale = (6 * (1 - 0.25 * e), 6 * (1 + 0.15 * e), 6)
+            self.set_shader_input('dissolve', e * 1.05)
             self.mote_t += dt
-            while self.mote_t > 0.05:
-                self.mote_t -= 0.05
-                hgt = self.scale_y * (0.15 + random.uniform(-0.2, 0.45))
-                AshMote(Vec3(self.x + random.uniform(-1.6, 1.6), ground + max(0.2, hgt), self.z + random.uniform(-0.6, 0.6)),
-                        ember=random.random() < 0.3)
+            while self.mote_t > 0.045:
+                self.mote_t -= 0.045
+                AshMote(Vec3(self.x + random.uniform(-1.3, 1.3), ground + random.uniform(0.3, 2.4),
+                             self.z + random.uniform(-0.5, 0.5)), ember=False, big=random.uniform(1.4, 2.6))
         self.y = ground + self.scale_y * 0.15
-        if t > 1.75:
-            pile = Prop('assets/gloomer_ash', fps=5, scale=4.5, position=(self.x, 0, self.z))
-            pile.y = ground + 4.5 * (0.5 - 6 / 144) - 0.05
+        if t > 1.9:                                           # gone - nothing is left behind
             self.is_alive = False
             if self in gloomers:
                 gloomers.remove(self)
@@ -488,9 +516,6 @@ class Gloomer(Entity):
     def manual_update(self, dt, player_pos):
         if not self.is_alive or not self.enabled: return
         if not self.anim_frames[self.state]: return
-        if self.flash > 0:
-            self.flash = max(0.0, self.flash - dt)
-            self.set_shader_input('glow', self.flash / 0.35 * 0.9)
         if self.die_t is not None:
             self._dying(dt)
             return
@@ -677,7 +702,7 @@ class Doomstring(Entity):
                 player.speed = 8
             
         # 0.1 Camera FOV Smooth Lerp
-        camera.fov = lerp(camera.fov, self.target_fov, dt * 5)
+        camera.fov = lerp(camera.fov, self.target_fov + (8 if getattr(player, 'sprinting', False) else 0), dt * 5)
 
         # 1. Animation
         frames = self.anim_frames[self.state]
@@ -748,7 +773,8 @@ class Doomstring(Entity):
         self.rotation_x = lerp(self.rotation_x, target_rotation_x, t)
 
         # 3. Bobbing & Floating Effect
-        is_moving = any([held_keys['w'], held_keys['a'], held_keys['s'], held_keys['d']])
+        is_moving = any([held_keys['w'], held_keys['a'], held_keys['s'], held_keys['d'],
+                         held_keys['up arrow'], held_keys['down arrow'], held_keys['left arrow'], held_keys['right arrow']])
         
         # Idle Floating (Breathing effect)
         float_x = math.sin(time.time() * 1.5) * 0.02
@@ -763,7 +789,7 @@ class Doomstring(Entity):
         self.y = lerp(self.y, target_y, dt * self.sway_speed)
 
         if is_moving and player.grounded:
-            self.bob_timer += dt * self.bob_speed
+            self.bob_timer += dt * self.bob_speed * (1.5 if getattr(player, 'sprinting', False) else 1.0)
             self.x += math.cos(self.bob_timer) * self.bob_amount * 0.2
             self.y += math.sin(self.bob_timer * 2) * self.bob_amount * 0.4
         else:
@@ -851,7 +877,8 @@ class TeleHand(Entity):
         self.z = lerp(self.z, target_z, dt * 5)
 
         # 3. Bobbing & Floating Effect
-        is_moving = any([held_keys['w'], held_keys['a'], held_keys['s'], held_keys['d']])
+        is_moving = any([held_keys['w'], held_keys['a'], held_keys['s'], held_keys['d'],
+                         held_keys['up arrow'], held_keys['down arrow'], held_keys['left arrow'], held_keys['right arrow']])
         
         # Idle Floating (Breathing effect)
         float_x = math.sin(time.time() * 1.5) * 0.02
@@ -876,7 +903,7 @@ class TeleHand(Entity):
         self.rotation_x = lerp(self.rotation_x, target_rotation_x, t)
 
         if is_moving and player.grounded:
-            self.bob_timer += dt * self.bob_speed
+            self.bob_timer += dt * self.bob_speed * (1.5 if getattr(player, 'sprinting', False) else 1.0)
             self.x += math.cos(self.bob_timer) * self.bob_amount * 0.2
             self.y += math.sin(self.bob_timer * 2) * self.bob_amount * 0.4
         else:
@@ -1405,17 +1432,19 @@ class TerrainFPC(FirstPersonController):
             self.camera_pivot.rotation_x -= mouse.velocity[1] * self.mouse_sensitivity[0]
             self.camera_pivot.rotation_x = clamp(self.camera_pivot.rotation_x, -90, 90)
 
-        self.direction = Vec3(
-            self.forward * (held_keys['w'] - held_keys['s'])
-            + self.right * (held_keys['d'] - held_keys['a'])
-        ).normalized()
+        fwd = (held_keys['w'] or held_keys['up arrow']) - (held_keys['s'] or held_keys['down arrow'])
+        side = (held_keys['d'] or held_keys['right arrow']) - (held_keys['a'] or held_keys['left arrow'])
+        self.direction = Vec3(self.forward * fwd + self.right * side).normalized()
+        # sprint lasts while forward stays held; drawing the bow or backing off ends it
+        if fwd <= 0 or held_keys['right mouse'] or self.controls_locked:
+            self.sprinting = False
 
         if self.direction != Vec3(0, 0, 0) and not self.controls_locked:
             # Wall checks only matter while moving (temple walls, the gate, gloomers)
             feet_ray = raycast(self.position + Vec3(0, 0.5, 0), self.direction, traverse_target=self.traverse_target, ignore=self.ignore_list, distance=.5)
             head_ray = raycast(self.position + Vec3(0, self.height - .1, 0), self.direction, traverse_target=self.traverse_target, ignore=self.ignore_list, distance=.5)
             if not feet_ray.hit and not head_ray.hit:
-                step = self.direction * time.dt * self.speed
+                step = self.direction * time.dt * self.speed * (1.75 if self.sprinting else 1.0)
                 x0, z0 = self.x, self.z
                 # slide along the valley edge / shoreline instead of stopping dead
                 if walkable(x0 + step.x, z0 + step.z):
@@ -1442,6 +1471,18 @@ class TerrainFPC(FirstPersonController):
 
 TerrainFPC.controls_locked = False
 TerrainFPC.look_locked = False
+TerrainFPC.sprinting = False
+TerrainFPC._last_fwd_tap = -1.0
+
+def _fpc_input(self, key):
+    """Double-tap W (or Up) to sprint."""
+    if key in ('w', 'up arrow') and not self.controls_locked:
+        now = time.time()
+        if now - self._last_fwd_tap < 0.3:
+            self.sprinting = True
+        self._last_fwd_tap = now
+    FirstPersonController.input(self, key)
+TerrainFPC.input = _fpc_input
 player = TerrainFPC(model='cube', color=color.clear, speed=8, origin_y=-0.5)
 player.cursor.visible = False
 player.gravity = 0.5 
@@ -2216,7 +2257,7 @@ class Story(Entity):
     def gloomer_killed(self):
         self.kills = getattr(self, 'kills', 0) + 1
         if self.kills == 1:
-            self.say("It came apart like wet ash. The others will have heard that.")
+            self.say("It unravelled back into the dark it came from. The others will have heard that.")
 
     def gloomer_woke(self):
         if not self.gloomer_warned and self.stage != 'intro':

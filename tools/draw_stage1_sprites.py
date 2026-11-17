@@ -1060,18 +1060,6 @@ def draw_lantern_body(cv, cx, top, f, frames, lit=True):
         glow_spill(cv, cx, top + 30, 30, 0.9)
 
 
-def draw_held_lantern(f, frames=6):
-    cv = Canvas(144, 144)
-    sway = int(round(math.sin(f / frames * 2 * math.pi) * 2))
-    draw_lantern_body(cv, 76 + sway, 40, f, frames)
-    for k in range(14):                                 # chain up to the (off-screen) hand
-        x = 76 + int(sway * (1 - k / 14))
-        y = 38 - k * 3
-        cv.set(x, y, RUST[4] if k % 2 else RUST[3]); cv.set(x, y - 1, RUST[2])
-        cv.set(x + 1, y, K); cv.set(x - 1, y, K)
-    return cv
-
-
 MAP_RECT = (22, 26, 122, 112)          # where the game draws the live map on the parchment
 
 
@@ -1514,45 +1502,6 @@ def draw_medallion(seed=91):
 HANDSKIN = [G3, G4, (170, 170, 168), L1, (212, 212, 210)]
 
 
-def draw_right_hand_grip():
-    """Right hand seen from behind, fist closed around a lantern's bail handle. The fist sits
-    up-left and the forearm runs out of the bottom-right corner (it continues off screen).
-    Matches the left (bow) hand: flat pale skin, black outline, a wine wrap at the wrist."""
-    cv = Canvas(144, 144)
-    m, d = mask_canvas(144, 144)
-    d.polygon([(40, 44), (62, 36), (144, 104), (144, 144), (112, 144)], fill=255)      # forearm
-    d.rounded_rectangle([16, 16, 58, 50], radius=8, fill=255)                          # back of the hand
-    for k in range(4):                                                                 # knuckle bumps
-        d.ellipse([16 + k * 10, 10, 28 + k * 10, 22], fill=255)
-    for k in range(4):                                                                 # curled fingers
-        d.rounded_rectangle([17 + k * 10, 28, 26 + k * 10, 56], radius=4, fill=255)
-    d.ellipse([6, 24, 26, 48], fill=255)                                               # thumb across the front
-    paint_mask(cv, m, HANDSKIN, 13, grain=0.08, vgrad=0.1)
-    mask_outline(cv, m)
-    for k in range(4):
-        x0 = 17 + k * 10
-        for y in range(30, 56):                                                        # gaps between fingers
-            cv.set(x0 + 9, y, K)
-        cv.line(x0 + 2, 40, x0 + 6, 40, G3)                                            # middle joint crease
-        cv.line(x0 + 2, 53, x0 + 6, 53, G3)                                            # fingertip curling under
-        cv.set(x0 + 4, 14, W); cv.set(x0 + 5, 14, W)                                   # knuckle highlight
-        cv.set(x0 + 4, 21, G3); cv.set(x0 + 6, 21, G3)
-    for y in range(28, 46):                                                            # thumb edge + nail
-        cv.set(26 - (y - 28) // 6, y, K)
-    cv.rect(11, 29, 15, 33, (230, 226, 220)); cv.line(11, 34, 15, 34, G3)
-    for k in range(8):                                                                 # wine wrap at the wrist
-        cv.line(56 + k, 48 + k, 72 + k, 40 + k, WINE if k % 3 else BLOOD)
-    cv.line(62, 62, 72, 74, K)                                                         # old scar
-    cv.line(63, 62, 73, 74, BLOOD)
-    for a in range(200, 341, 4):                                                       # bail handle over the fist
-        t = math.radians(a)
-        cv.set(int(37 + math.cos(t) * 22), int(18 + math.sin(t) * 12), RUST[3])
-        cv.set(int(37 + math.cos(t) * 22), int(19 + math.sin(t) * 12), K)
-    for y in range(52, 60):                                                            # ...and out of the bottom
-        cv.set(36, y, RUST[3]); cv.set(37, y, K)
-    return cv
-
-
 def draw_hanging_lantern(f, frames=6):
     """Lantern with a bail handle on top; drawn hanging from the top-centre so it can pivot."""
     cv = Canvas(144, 144)
@@ -1596,41 +1545,6 @@ def draw_column_tex():
     return cv
 
 
-def draw_ash_pile(f, frames=4):
-    """What a Gloomer leaves: a low heap of black ash, bone shards, a few dying embers."""
-    cv = Canvas(144, 144)
-    r = random.Random(7)
-    m, d = mask_canvas(144, 144)
-    d.ellipse([30, 118, 114, 146], fill=255)
-    d.ellipse([46, 108, 98, 138], fill=255)
-    mp = m.load()
-    for y in range(100, 144):
-        for x in range(20, 124):
-            if mp[x, y]:
-                v = 0.25 + (bayer(x, y) - 0.5) * 0.3 + (138 - y) / 90
-                cv.set(x, y, dither_pick([K, D1, D2, D3, G1], v, x, y))
-    mask_outline(cv, m)
-    for _ in range(6):                                                                  # bone shards
-        x, y = r.randint(40, 100), r.randint(114, 130)
-        ln = r.randint(4, 9)
-        a = r.uniform(-0.6, 0.6)
-        cv.line(x, y, int(x + math.cos(a) * ln), int(y + math.sin(a) * ln), L1)
-    for k in range(5):                                                                  # its teeth
-        cv.set(60 + k * 4, 122, W); cv.set(60 + k * 4, 123, G4)
-    rr = random.Random(100 + f)
-    for _ in range(9):
-        x, y = rr.randint(38, 106), rr.randint(112, 134)
-        if mp[x, y]:
-            cv.set(x, y, EMB2 if rr.random() < 0.4 else EMB1)
-    for y in range(60, 112):                                                            # thin smoke
-        t = (112 - y) / 52
-        x = 72 + int(math.sin(y / 8.0 + f / frames * 6.28) * (2 + t * 6))
-        if bayer(x, y) < 0.45 * (1 - t):
-            cv.set(x, y, G2)
-    return cv
-
-
-# ═════════════════════════════════════════════════════════════════════════════════════════
 def main():
     for i in range(3):
         save(draw_cliff_face(100 + i), 'cliff', 'face', f'{i}.png')
@@ -1675,8 +1589,6 @@ def main():
     for i in range(2):
         save(draw_vine_climb(500 + i), 'decal', 'vine_climb', f'{i}.png')
 
-    for f in range(6):
-        save(draw_held_lantern(f, 6), 'items', 'held_lantern', f'{f}.png')
     icon = Canvas(144, 144)
     draw_lantern_body(icon, 72, 40, 0, 6)
     save(icon, 'items', 'icon_lantern.png')
@@ -1709,12 +1621,9 @@ def main():
     save(draw_wet_sand(), 'ocean', 'wet_sand.png')
 
     save(draw_medallion(), 'items', 'medallion.png')
-    save(draw_right_hand_grip(), 'items', 'right_hand_grip.png')
     for f in range(6):
         save(draw_hanging_lantern(f, 6), 'items', 'hanging_lantern', f'{f}.png')
     save(draw_column_tex(), 'shrine', 'column_tex.png')
-    for f in range(4):
-        save(draw_ash_pile(f, 4), 'gloomer_ash', f'{f}.png')
 
     print(f'wrote {len(WRITTEN)} files')
     if '--sheet' in sys.argv:
@@ -1726,7 +1635,7 @@ def contact_sheet(path):
         ('cliff/face/0', 'cliff/face/1', 'cliff/top/0', 'cliff/vines/0', 'ocean/wood', 'ocean/boat'),
         ('temple/stone', 'temple/stone_vine', 'temple/floor', 'temple/door/0', 'temple/door/3', 'decal/vine_hang/0'),
         ('temple/brazier_cold/0', 'temple/brazier_lit/0', 'path_lantern/cold/0', 'path_lantern/lit/1', 'campfire/0', 'decal/vine_climb/0'),
-        ('lantern_stone/0/dormant/0', 'lantern_stone/1/ring/0', 'lantern_stone/2/lit/2', 'cartographer/0', 'items/held_lantern/0', 'items/held_map'),
+        ('lantern_stone/0/dormant/0', 'lantern_stone/1/ring/0', 'lantern_stone/2/lit/2', 'cartographer/0', 'items/hanging_lantern/0', 'items/held_map'),
         ('items/icon_lantern', 'items/icon_map', 'items/ember/0', 'ocean/water/0', 'ocean/foam/0', 'lantern_stone/1/dormant/0'),
         ('shrine/wall_long/0', 'shrine/wall_short/0', 'shrine/column/0', 'shrine/column_broken/1', 'shrine/lintel', 'shrine/altar'),
         ('shrine/rubble/0', 'cliff/boulder/0', 'ocean/sea/0', 'ocean/swell', 'ocean/swash/0', 'ocean/wet_sand'),
