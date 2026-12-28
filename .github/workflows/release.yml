@@ -76,7 +76,7 @@ jobs:
           curl -sSfL -o mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA/mesa3d-$MESA-release-msvc.7z"
           echo "$SHA256  mesa.7z" | sha256sum -c
           7z x mesa.7z -omesa > /dev/null
-          cp mesa/x64/*.dll dist/TheLastDither/
+          cp mesa/x64/*.dll dist/TheLastDither/_internal/panda3d/      # beside the engine's own OpenGL file, which is where it looks
 
       - name: Run the build and look at every place in it
         timeout-minutes: 8

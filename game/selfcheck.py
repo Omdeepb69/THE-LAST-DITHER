@@ -41,11 +41,13 @@ def run(g, folder):
         im = PNMImage()
         app.win.getScreenshot(im)
         im.write(Filename.fromOsSpecific(os.path.join(folder, name + '.png')))
-        # the middle of the picture, clear of the bars: black if the world did not draw
+        # the middle of the picture, clear of the bars: black, or one flat colour, if the world did not draw
         x, y = im.getXSize(), im.getYSize()
         mid = PNMImage(x // 2, y // 3)
         mid.copySubImage(im, 0, 0, x // 4, y // 3)
-        return sum(mid.getAverageXel()) / 3
+        tones = {round(mid.getBright(i, j) * 20) for i in range(0, mid.getXSize(), 7) for j in range(0, mid.getYSize(), 7)}
+        light = sum(mid.getAverageXel()) / 3
+        return light > .004 and len(tones) > 2, f'{name:9}light {light:.3f}, {len(tones)} tones'
 
     try:
         gsg = app.win.getGsg()
@@ -56,20 +58,20 @@ def run(g, folder):
         g.fade_v = g.fade_to = 0
         frames(5)
         say(g.real > was, 'the game is being updated')
-        light = picture('title')
-        say(light > .02, f'title    light {light:.3f}')
+        say(*picture('title'))
+        g.ui.close_all()
+        g.leave_title()
         g.new_game()
         for a in AREAS:
             t = time.time()
             g.st.flags.update({'woke': 1, 'seen_' + a: 1, 'met_carto': 1})
             g.load(a)
-            g.title_o = None
             g.queue.clear()
             g.mode = 'play'
             g.fade_v = g.fade_to = 0
             frames(12)
-            light = picture(a)
-            say(light > .004, f'{a:9}light {light:.3f}   {time.time() - t:.1f} s')
+            ok, words = picture(a)
+            say(ok, f'{words}   {time.time() - t:.1f} s')
         for kind, least in FILES.items():
             fs = [f for f in sorted(os.listdir(os.path.join('assets', kind))) if f.endswith(('.ogg', '.wav'))]
             say(len(fs) >= least, f'{len(fs)} files of {kind}')
