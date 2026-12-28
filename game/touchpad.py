@@ -10,12 +10,16 @@ import subprocess
 from .state import SAVE_DIR
 
 KEY = ('org.gnome.desktop.peripherals.touchpad', 'disable-while-typing')
+# a packaged game carries its own libraries; the system's programs must not be made to use them
+ENV = {k: v for k, v in os.environ.items() if k != 'LD_LIBRARY_PATH'}
+if 'LD_LIBRARY_PATH_ORIG' in ENV:
+    ENV['LD_LIBRARY_PATH'] = ENV['LD_LIBRARY_PATH_ORIG']
 MARK = os.path.join(SAVE_DIR, 'touchpad_was_on')      # left behind only if the game was killed
 
 
 def _run(*a):
     try:
-        r = subprocess.run(['gsettings', *a], capture_output=True, text=True, timeout=2)
+        r = subprocess.run(['gsettings', *a], capture_output=True, text=True, timeout=2, env=ENV)
         return r.stdout.strip() if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         return None
@@ -46,7 +50,7 @@ class Touchpad:
             return
         sh = 'while kill -0 "$1" 2>/dev/null; do sleep 1; done; [ -f "$2" ] && gsettings set "$3" "$4" true && rm -f "$2"'
         try:
-            self.watcher = subprocess.Popen(['sh', '-c', sh, 'touchpad', str(os.getpid()), MARK, *KEY], start_new_session=True,
+            self.watcher = subprocess.Popen(['sh', '-c', sh, 'touchpad', str(os.getpid()), MARK, *KEY], start_new_session=True, env=ENV,
                                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError:
             self.watcher = None

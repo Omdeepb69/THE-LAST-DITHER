@@ -1,0 +1,136 @@
+# Builds the game for Linux, Windows and macOS, runs each build, and publishes them.
+#
+#   To release:         git tag v1.0.0 && git push origin v1.0.0
+#   To try a build:     Actions > Release > Run workflow      (builds and checks, publishes nothing)
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64,       os: ubuntu-22.04 }       # the oldest one, so that it runs on older systems too
+          - { name: windows-x64,     os: windows-2022 }
+          - { name: macos-arm64,     os: macos-15 }
+          - { name: macos-intel,     os: macos-15-intel }
+    defaults:
+      run:
+        shell: bash
+    env:
+      GAME_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0' }}
+      ARCHIVE: TheLastDither-${{ github.ref_type == 'tag' && github.ref_name || 'test' }}-${{ matrix.name }}
+      DITHER_MUTE: '1'
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: |
+            req.txt
+            packaging/requirements.txt
+
+      - name: Install
+        run: python -m pip install -r req.txt -r packaging/requirements.txt
+
+      - name: Build
+        run: python -m PyInstaller --noconfirm packaging/the-last-dither.spec
+
+      - name: Pack
+        run: |
+          mkdir out
+          case "$RUNNER_OS" in
+            Linux)   tar -C dist -czf "out/$ARCHIVE.tar.gz" TheLastDither ;;
+            Windows) (cd dist && 7z a -tzip "../out/$ARCHIVE.zip" TheLastDither > /dev/null) ;;
+            macOS)   ditto -c -k --sequesterRsrc --keepParent "dist/The Last Dither.app" "out/$ARCHIVE.zip" ;;
+          esac
+          ls -lh out
+
+      # These machines have no graphics card, so Linux and Windows get a software one, for the check only.
+      - name: Software graphics (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq xvfb libgl1 libgl1-mesa-dri libglx-mesa0
+
+      - name: Software graphics (Windows)
+        if: runner.os == 'Windows'
+        env:
+          MESA: 26.3.3
+          SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+        run: |
+          curl -sSfL -o mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA/mesa3d-$MESA-release-msvc.7z"
+          echo "$SHA256  mesa.7z" | sha256sum -c
+          7z x mesa.7z -omesa > /dev/null
+          cp mesa/x64/*.dll dist/TheLastDither/
+
+      - name: Run the build and look at every place in it
+        timeout-minutes: 8
+        run: |
+          case "$RUNNER_OS" in
+            Linux)   xvfb-run -a -s "-screen 0 1280x720x24" dist/TheLastDither/TheLastDither --check check ;;
+            Windows) GALLIUM_DRIVER=llvmpipe dist/TheLastDither/TheLastDither.exe --check check ;;
+            macOS)   "dist/The Last Dither.app/Contents/MacOS/TheLastDither" --check check ;;
+          esac
+
+      - name: What it found
+        if: always()
+        run: cat check/check.txt
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: check-${{ matrix.name }}
+          path: check
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: game-${{ matrix.name }}
+          path: out/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build                       # every build has to work first
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: game-*
+          path: out
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd out && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          flags=(--title "The Last Dither $TAG" --notes-file packaging/release-notes.md --generate-notes --verify-tag)
+          [[ "$TAG" == *-* ]] && flags+=(--prerelease)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+          else
+            gh release create "$TAG" out/* "${flags[@]}"
+          fi

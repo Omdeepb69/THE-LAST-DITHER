@@ -3,15 +3,22 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+CHECK = os.path.abspath(sys.argv[sys.argv.index('--check') + 1]) if '--check' in sys.argv[:-1] else None      # see game/selfcheck.py
 os.chdir(HERE)
 
 from panda3d.core import loadPrcFileData   # noqa: E402
 
 loadPrcFileData('', 'window-title The Last Dither\nsync-video 1\nmulti-samples 0\naudio-library-name p3openal_audio\nmodel-cache-dir\ngl-coordinate-system default\n')
 
+if sys.platform == 'darwin':              # a Mac only runs shaders this new if it is asked for a core context
+    loadPrcFileData('', 'gl-version 3 2')
+if CHECK:
+    from game import selfcheck
+    selfcheck.prepare(CHECK)
+
 from ursina import Ursina, application, mouse, window   # noqa: E402
 
-app = Ursina(title='The Last Dither', borderless=False, development_mode=False, editor_ui_enabled=False, fullscreen='--window' not in sys.argv)
+app = Ursina(title='The Last Dither', borderless=False, development_mode=False, editor_ui_enabled=False, fullscreen=not CHECK and '--window' not in sys.argv)
 window.exit_button.visible = window.exit_button.enabled = False
 window.fps_counter.enabled = False
 window.cog_button.enabled = False if hasattr(window, 'cog_button') else None
@@ -42,4 +49,6 @@ def input(key):
 
 
 if __name__ == '__main__':
+    if CHECK:
+        selfcheck.run(game, CHECK)
     app.run()

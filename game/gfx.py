@@ -673,6 +673,7 @@ class Renderer:
         self.quad = None
         self.size = None
         camera.display_region.setActive(False)
+        camera.overlay.hide()                 # a clear sheet we never use; where OpenGL is core only (every Mac) it comes out black
         self.world_cam_lens = base.camLens
         self.vm_lens = PerspectiveLens()
         self.vm_lens.setNearFar(.05, 50)

@@ -66,6 +66,13 @@ palm of it, and a sword that used to be a ruler, which the mark holds up so that
 
 ## Run it
 
+### Download
+
+Builds for **Windows**, **macOS** and **Linux** go on the
+[Releases page](https://github.com/Omdeepb69/THE-LAST-DITHER/releases), with a note on which file to take. They need no Python.
+
+### From the source
+
 ```bash
 git clone https://github.com/Omdeepb69/THE-LAST-DITHER.git
 cd THE-LAST-DITHER
@@ -139,6 +146,7 @@ collision, cutscene camera and interface.
 | `game/story.py`, `finale.py`, `title.py` | the dialogue, the endings, the title |
 | `game/areas/` | one file for each place |
 | `game/ui.py`, `satchel.py`, `menus.py`, `pixel_ui.py` | interface: bars and captions, the Tab screen, menus |
+| `game/selfcheck.py`, `packaging/` | what the release builds are made with, and how they are checked |
 | `sound.py` | sound effects, streamed music, ambience |
 
 `arms.py`, `config.py`, `entities/`, `systems/`, `utils/`, `orignalscript.py`, `sopemaru.py` and `test.py` are the
@@ -169,6 +177,21 @@ The voices are synthesised offline with [Kokoro-82M](https://huggingface.co/hexg
 `voices-v1.0.bin`. If you change a line, run the tool again, or that line will be silent.
 
 </details>
+
+## Releasing
+
+`.github/workflows/release.yml` builds the game for all three systems. Push a tag and it does the rest:
+
+```bash
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+Each build is started on its own system and has to show every place in the game before anything is published. To try it
+without publishing, use *Actions > Release > Run workflow*. To check a copy on your own machine:
+
+```bash
+python main.py --check somewhere      # visits every place, leaves pictures and check.txt in ./somewhere
+```
 
 ## Tests
 
