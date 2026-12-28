@@ -16,6 +16,9 @@ def prepare(folder):
     """Before the engine wakes: nothing here may touch a real save."""
     os.makedirs(folder, exist_ok=True)
     os.environ['DITHER_SAVE_DIR'] = tempfile.mkdtemp(prefix='dither_check_')
+    if sys.platform == 'darwin':                         # build machines have no graphics card: allow Apple's software one
+        from panda3d.core import loadPrcFileData
+        loadPrcFileData('', 'framebuffer-hardware 0\nframebuffer-software 0\nnotify-level-cocoadisplay debug')
 
 
 def run(g, folder):

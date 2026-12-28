@@ -89,7 +89,7 @@ jobs:
 
       - name: What it found
         if: always()
-        run: cat check/check.txt
+        run: cat check/check.txt || echo 'It did not get far enough to say.'
 
       - uses: actions/upload-artifact@v7
         if: always()
