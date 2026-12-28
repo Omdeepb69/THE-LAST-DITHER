@@ -109,3 +109,135 @@ class Sound:
     def step(self, dt):
         for lp in self.loops:
             lp.step(dt, self.master)
+
+
+# ── music and ambience (streamed .ogg, cross-faded) ─────────────────────────────────────────
+MUSIC_DIR = os.path.join('assets', 'music')
+
+
+class _Track:
+    def __init__(self, snd, name):
+        self.snd, self.name, self.vol, self.target, self.rate = snd, name, 0.0, 1.0, 1.0
+
+
+def _stream(self, name):
+    if self.mute or not name:
+        return None
+    path = os.path.join(MUSIC_DIR, name + '.ogg')
+    if not os.path.exists(path):
+        return None
+    s = self.base.loader.loadMusic(Filename.fromOsSpecific(os.path.abspath(path)))
+    s.setLoop(True)
+    s.setVolume(0.0)
+    s.play()
+    return s
+
+
+def _music(self, name, fade=2.0):
+    """Cross-fade to a track; None is silence, which is also a choice."""
+    if name == self.now:
+        return
+    self.now = name
+    for t in self.tracks:
+        t.target, t.rate = 0.0, 1 / max(.05, fade)
+    if name:
+        s = _stream(self, name)
+        t = _Track(s, name)
+        t.rate = 1 / max(.05, fade)
+        self.tracks.append(t)
+
+
+def _ambience(self, names):
+    """{name: volume} of looping beds."""
+    names = names or {}
+    for n, lp in self.beds.items():
+        lp.set(names.get(n, 0.0))
+    for n, v in names.items():
+        if n not in self.beds:
+            self.beds[n] = self.loop(n)
+        self.beds[n].set(v)
+
+
+_old_step, _old_init = Sound.step, Sound.__init__
+
+
+def _step(self, dt):
+    _old_step(self, dt)
+    for t in list(self.tracks):
+        d = dt * t.rate
+        t.vol = min(t.target, t.vol + d) if t.target > t.vol else max(t.target, t.vol - d)
+        if t.snd:
+            t.snd.setVolume(t.vol * self.music_vol * self.duck)
+        if t.vol <= 0 and t.target == 0:
+            if t.snd:
+                t.snd.stop()
+            self.tracks.remove(t)
+
+
+def _init(self, listener):
+    _old_init(self, listener)
+    self.tracks, self.now, self.music_vol, self.beds, self.duck = [], None, .7, {}, 1.0
+
+
+Sound.__init__, Sound.step, Sound.music, Sound.ambience = _init, _step, _music, _ambience
+
+
+# ── voices: one file for each line, named after who says it and what it is ──────────────────
+VOICE_DIR = os.path.join('assets', 'voice')
+
+
+def voice_key(who, text):
+    import hashlib
+    return hashlib.sha1(f'{who}|{text}'.encode()).hexdigest()[:14]
+
+
+def _known(self, who, text):
+    """Is there a recording?  (Keeps a list of the ones there aren't, for the tests.)"""
+    if not any(c.isalnum() for c in text):
+        return None
+    path = os.path.join(VOICE_DIR, voice_key(who, text) + '.ogg')
+    if not os.path.exists(path):
+        self.unvoiced.add((who, text))
+        return None
+    return path
+
+
+def _voice(self, who, text):
+    """Speak a line.  Returns its length in seconds, or 0 if nobody recorded it."""
+    self.hush()
+    path = self.known(who, text)
+    if not path or self.mute or self.voice_vol <= 0:
+        return 0
+    s = self.base.loader.loadSfx(Filename.fromOsSpecific(os.path.abspath(path)))
+    s.setVolume(self.voice_vol)
+    s.play()
+    self.speaking, self.speak_t = s, s.length() + .15
+    return s.length()
+
+
+def _hush(self):
+    if self.speaking:
+        self.speaking.stop()
+        self.speaking, self.speak_t = None, 0
+
+
+_step2, _init2 = Sound.step, Sound.__init__
+
+
+def _step3(self, dt):
+    if self.speak_t > 0:                                  # everything else leans back while somebody talks
+        self.speak_t -= dt
+        if self.speak_t <= 0:
+            self.speaking = None
+    want = .42 if self.speaking else 1.0
+    self.duck += (want - self.duck) * min(1, dt * 4)
+    _step2(self, dt)
+
+
+def _init3(self, listener):
+    _init2(self, listener)
+    self.voice_vol, self.speaking, self.speak_t, self.unvoiced = .95, None, 0, set()
+
+
+Sound.known = _known
+Sound.voice, Sound.hush, Sound.step, Sound.__init__ = _voice, _hush, _step3, _init3

@@ -1,0 +1,1 @@
+{"fw": 312, "fh": 240, "base": 6, "cols": 13, "anims": {"idle": [0, 4, 5, true], "walk": [4, 6, 9, true], "wind1": [10, 3, 0, false], "hit1": [13, 4, 0, false], "wind2": [17, 3, 0, false], "hit2": [20, 4, 0, false], "wind3": [24, 3, 0, false], "hit3": [27, 4, 0, false], "cast": [31, 3, 6, false], "guard": [34, 1, 0, false], "stag": [35, 2, 8, false], "kneel": [37, 2, 6, false]}}

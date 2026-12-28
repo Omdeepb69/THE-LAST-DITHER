@@ -1,0 +1,1 @@
+{"fw": 152, "fh": 176, "base": 4, "cols": 26, "anims": {"idle": [0, 30, 10, true], "move": [30, 12, 12, true], "back": [42, 12, 12, true], "bow": [54, 14, 12, false], "glad": [68, 12, 10, true], "shy": [80, 10, 10, true]}}

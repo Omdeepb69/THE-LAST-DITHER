@@ -1,0 +1,1 @@
+{"fw": 144, "fh": 96, "base": 6, "cols": 16, "anims": {"idle": [0, 4, 5, true], "walk": [4, 6, 12, true], "wind1": [10, 2, 0, false], "hit1": [12, 2, 0, false], "stag": [14, 2, 6, false]}}

@@ -1,0 +1,1 @@
+{"fw": 60, "fh": 50, "base": 1, "cols": 12, "anims": {"sleep": [0, 12, 8, true], "transform": [12, 12, 14, false], "attack": [24, 12, 14, true], "idle": [0, 12, 8, true], "walk": [24, 12, 14, true], "stag": [24, 12, 14, true]}}
